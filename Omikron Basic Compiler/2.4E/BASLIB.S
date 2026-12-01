@@ -11,7 +11,7 @@
 ;
 ; BASLIB.REL and BASLIB.REQ (BASLIB_REL.S, BASLIB_REQ.S) are the tables CUTLIB cuts it with.
 ;
-; Names and descriptions of internal routines carried from the routines whose code matches in: 3.00 (526), 3.05 (8).
+; Names and descriptions of internal routines carried from the routines whose code matches in: 3.00 (534).
 ;
 ; The library starts with lea -2(pc),a6 and a bra.w over the code that moves everything from a5_base on up by
 ; $1380, clearing the room it leaves: that is the runtime's variable area, which a compiled program reaches
