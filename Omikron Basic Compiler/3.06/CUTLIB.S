@@ -13,7 +13,57 @@
 ; CUTLIB links the runtime library into a program the compiler wrote, keeping only the routines the program
 ; calls, so that it runs without loading the library.  It is a compiled Omikron BASIC program
 ; too, laid out as COMPILER.PRG is (its start-up loads BASLIB_3).
+;
+; Names, descriptions and variable names carried from the routines whose code matches in: 4.08E (1).
 
+; Some of the compiled program's variables, as offsets from a6 (the variables are reached as d16(a6)).
+ptr	equ	-$8000				; byte pointer (copying the path); VAL of the -nnn option
+drive	equ	-$7ffc				; drive number (0 = A)
+i	equ	-$7ff8				; loop counter; LOCAL j of mark_piece_needed
+piece	equ	-$7ff4				; parameter: piece number (mark_piece_needed, ask_option_piece) / error code (check_tos_error)
+is_compiled	equ	-$7ff0			; true when running compiled (LPEEK(SEGPTR+$14)=0): read the command line
+basepage	equ	-$7fec			; address of the basepage
+cut_start	equ	-$7fe8			; first word of the $9C0-word block cut out of the library
+mode	equ	-$7fe4				; parameter: Fopen / Fseek mode
+piece_count	equ	-$7fe0			; number of $FFFF-terminated lists in BASLIB.REQ
+pos	equ	-$7fdc				; INSTR position / separator offset; parameter: Fseek offset, Fread/Fwrite buffer
+noinf_flag	equ	-$7fd8			; 1 when -NOINF was given (piece $13F left out)
+new_count	equ	-$7fd4			; word counter of the linked library
+w	equ	-$7fd0				; word index in lib%() while relinking
+count	equ	-$7fcc				; parameter: file name address (Fopen/Fcreate) or byte count (Fread/Fwrite; returned)
+handle	equ	-$7fc8				; parameter: file handle (returned by fopen/fcreate, cleared by fclose)
+result	equ	-$7fc4				; GEMDOS result; branch displacement while relinking
+prg_handle	equ	-$7fc0			; handle of the program file (name.prg)
+length	equ	-$7fbc				; old name$ length; linked length in bytes; bytes read in a block
+written	equ	-$7fb8				; bytes written in a block
+fsel_result	equ	-$7fb4			; FILESELECT result; also a loop counter
+prg_name_mem	equ	-$7fb0			; C string name$+".prg" (MEMORY)
+buffer	equ	-$7fac				; 60000-byte work buffer (MEMORY): paths, headers, screen save
+new_disp	equ	-$7fa8			; recomputed branch displacement
+tmp_name_mem	equ	-$7fa4			; C string name$+".tmp" (MEMORY)
+tmp_handle	equ	-$7fa0			; handle of name.tmp
+lib_text_len	equ	-$7f9c			; text length of BASLIB_3 (header words 1-2)
+input_key	equ	-$7f98			; INPUT USING result (scan code in bits 16-23)
+force_pieces	equ	-$7f94			; option -nnn: pieces 0..nnn are always linked (-1 = none)
+a_str	equ	-$7f90				; directory part of the name; answer of the J/N questions
+path_str	equ	-$7f8a			; current drive and path ("X:\...\")
+mask_str	equ	-$7f84			; path$+"*.PRG" for FILESELECT
+extra_str	equ	-$7f7e			; comma-separated list of further programs
+extra_name_str	equ	-$7f78			; the next name taken from extra$
+extra_name_len	equ	-$7f74			; LEN(extra_name$)
+lib_dir_str	equ	-$7f72			; directory of BASLIB_3/.REQ/.REL ("", "c:\" or "a:\")
+name_str	equ	-$7f6c			; program name (command line / file selector)
+name_len	equ	-$7f68			; LEN(name$) (length word of name$)
+s_str	equ	-$7f66				; string parameter (fn_trim$, read_program_requirements, ask_option_piece)
+s_len	equ	-$7f62				; LEN(s$)
+options_str	equ	-$7f60			; the 3 J/N letters of a " -XYZ" option
+options_len	equ	-$7f5c			; LEN(options$)
+req_arr	equ	-$7f5a				; BASLIB.REQ: per piece the pieces it needs, $FFFF-terminated (word array)
+lib_arr	equ	-$7f56				; BASLIB_3 loaded as words; compacted in place into the linked library
+neededL_arr	equ	-$7f52			; flag per piece: linked in
+piece_startL_arr	equ	-$7f4e		; index in req%() where each piece's list starts
+rel_arr	equ	-$7f4a				; BASLIB.REL: per library word its piece (bits 0-11); bit 15 = pc-relative
+newpos_arr	equ	-$7f46			; per library word its word index in the linked library
 
 ; The program header, written here: it marks the program as needing no relocation (the word $ffff at its
 ; end), which -Ftos does not write.
@@ -146,101 +196,117 @@ data_header:
 	dc.w	$0001,$3846			; flags; the serial number of the compiler copy
 
 code:
+
+;------------------------------------------------------------------------------
+; Main program start: cursor off (ESC f), buffer = MEMORY(60000) (-$7fac),
+; force_pieces = -1 (no pieces forced by a -nnn option).
+;------------------------------------------------------------------------------
 line_0:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#0,d0
 	tst.l	d0
 	beq.w	line_2
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+
 line_2:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	2,$1b,'f',$16
-	jsr	$13e0(a5)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	#$ea60,d0
-	jsr	$1500(a5)			; MEMORY
-	move.l	d0,-$7fac(a6)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$13e0(a5)			; rt_print_string: PRINT of the string d0 (address)/d1 (length) on the current output, no separator
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	#$ea60,d0			; 60000-byte work buffer
+	jsr	$1500(a5)			; rt_memory: MEMORY(n): Mallocs d0 bytes (cleared, freed by CLEAR), out d0 = address; n negative: d0 = largest free block; no memory -> ERROR 7
+	move.l	d0,buffer(a6)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#-1,d0
-	move.l	d0,-$7f94(a6)
+	move.l	d0,force_pieces(a6)
+
+;------------------------------------------------------------------------------
+; Current drive (Dgetdrv) and its path (Dgetpath into the buffer) -> path$ = "X:" + path + "\".
+;------------------------------------------------------------------------------
 line_4:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#25,d0
 	move.w	d0,-(sp)
-	jsr	$1690(a5)
+	jsr	$1690(a5)			; rt_gemdos: GEMDOS call (trap #1) with the parameters on the caller's stack; events disabled meanwhile; out d0 with flags set, GEMDOS 25 Dgetdrv
 	addq.l	#2,sp
-	move.l	d0,-$7ffc(a6)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fac(a6),-$8000(a6)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	move.l	d0,drive(a6)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	buffer(a6),ptr(a6)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#0,d0
 	move.w	d0,-(sp)
-	move.l	-$8000(a6),d0
+	move.l	ptr(a6),d0
 	ext.l	d0
 	move.w	d0,-(sp)
-	move.l	-$8000(a6),d0
+	move.l	ptr(a6),d0
 	swap	d0
 	ext.l	d0
 	move.w	d0,-(sp)
-	moveq	#71,d0
+	moveq	#71,d0				; GEMDOS 71 Dgetpath
 	move.w	d0,-(sp)
-	jsr	$1690(a5)
+	jsr	$1690(a5)			; rt_gemdos: GEMDOS call (trap #1) with the parameters on the caller's stack; events disabled meanwhile; out d0 with flags set
 	addq.l	#8,sp
-	move.l	d0,-$7fc4(a6)
+	move.l	d0,result(a6)
+
 line_5:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7ffc(a6),d0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	drive(a6),d0
 	dc.w	$d0bc,$0000,$0041		; add.l	#$41,d0
-	jsr	$1548(a5)			; CHR$(d0)
+	jsr	$1548(a5)			; rt_chr: CHR$(d0): out d0/d1 = one-character temporary string
 	move.w	d1,d3
 	move.l	d0,d2
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	1,':'
-	jsr	$13dc(a5)			; the string before (d2) + the string
-	lea	-$7f8a(a6),a2
-	jsr	$1450(a5)			; a string variable (a2) = the string
+	jsr	$13dc(a5)			; rt_string_concat: string concatenation: new temporary = string d2/d3 (left) + string d0/d1; out d0/d1; too long -> ERROR 15
+	lea	path_str(a6),a2
+	jsr	$1450(a5)			; rt_string_assign: assigns the string d0/d1 to the string variable at a2 (allocates in the string heap with back pointer; GC, ERROR 7 when full)
 	move.l	$6c(a5),$68(a5)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-c_000b2:
-	move.l	-$8000(a6),d0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+.l000b2:
+	move.l	ptr(a6),d0
 	movea.l	d0,a0
 	moveq	#0,d0
 	move.b	(a0),d0
 	tst.l	d0
-	beq.w	c_00102
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	lea	-$7f8a(a6),a1
-	jsr	$146c(a5)			; a string variable's value (a1)
+	beq.w	.l00102
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	lea	path_str(a6),a1
+	jsr	$146c(a5)			; rt_string_var_value: value of the string variable a1: copies it into a new temporary (also FIELD strings); out d0 = address, d1 = length
 	move.w	d1,d3
 	move.l	d0,d2
-	move.l	-$8000(a6),d0
+	move.l	ptr(a6),d0
 	movea.l	d0,a0
 	moveq	#0,d0
 	move.b	(a0),d0
-	jsr	$1548(a5)			; CHR$(d0)
-	jsr	$13dc(a5)			; the string before (d2) + the string
-	lea	-$7f8a(a6),a2
-	jsr	$1450(a5)			; a string variable (a2) = the string
+	jsr	$1548(a5)			; rt_chr: CHR$(d0): out d0/d1 = one-character temporary string
+	jsr	$13dc(a5)			; rt_string_concat: string concatenation: new temporary = string d2/d3 (left) + string d0/d1; out d0/d1; too long -> ERROR 15
+	lea	path_str(a6),a2
+	jsr	$1450(a5)			; rt_string_assign: assigns the string d0/d1 to the string variable at a2 (allocates in the string heap with back pointer; GC, ERROR 7 when full)
 	move.l	$6c(a5),$68(a5)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	addq.l	#1,-$8000(a6)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	bra.w	c_000b2
-c_00102:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	lea	-$7f8a(a6),a1
-	jsr	$146c(a5)			; a string variable's value (a1)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	addq.l	#1,ptr(a6)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	bra.w	.l000b2
+.l00102:
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	lea	path_str(a6),a1
+	jsr	$146c(a5)			; rt_string_var_value: value of the string variable a1: copies it into a new temporary (also FIELD strings); out d0 = address, d1 = length
 	move.w	d1,d3
 	move.l	d0,d2
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	1,'\'
-	jsr	$13dc(a5)			; the string before (d2) + the string
-	lea	-$7f8a(a6),a2
-	jsr	$1450(a5)			; a string variable (a2) = the string
+	jsr	$13dc(a5)			; rt_string_concat: string concatenation: new temporary = string d2/d3 (left) + string d0/d1; out d0/d1; too long -> ERROR 15
+	lea	path_str(a6),a2
+	jsr	$1450(a5)			; rt_string_assign: assigns the string d0/d1 to the string variable at a2 (allocates in the string heap with back pointer; GC, ERROR 7 when full)
 	move.l	$6c(a5),$68(a5)
+
+;------------------------------------------------------------------------------
+; is_compiled = (LPEEK(SEGPTR+$14) = 0). When running compiled, the command line
+; (basepage+$80: length byte, then the text) is read in upper case into name$ and trimmed.
+;------------------------------------------------------------------------------
 line_6:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#64,d0
 	add.l	a5,d0
 	dc.w	$d0bc,$0000,$0014		; add.l	#$14,d0
@@ -250,456 +316,514 @@ line_6:
 	seq	d0
 	ext.w	d0
 	ext.l	d0
-	move.l	d0,-$7ff0(a6)
+	move.l	d0,is_compiled(a6)
+
 line_7:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7ff0(a6),d0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	is_compiled(a6),d0
 	tst.l	d0
-	beq.w	c_00644
+	beq.w	select_program
+
 line_8:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#64,d0
 	add.l	a5,d0
-	dc.w	$d0bc,$0000,$0040		; add.l	#$40,d0
+	dc.w	$d0bc,$0000,$0040		; add.l	#$40,d0, SEGPTR+$40: the basepage
 	movea.l	d0,a0
 	move.l	(a0),d0
-	move.l	d0,-$7fec(a6)
+	move.l	d0,basepage(a6)
+
 line_9:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#1,d0
-	move.l	d0,-$7ff8(a6)
-	move.l	-$7fec(a6),d0
-	dc.w	$d0bc,$0000,$0080		; add.l	#$80,d0
+	move.l	d0,i(a6)
+	move.l	basepage(a6),d0
+	dc.w	$d0bc,$0000,$0080		; add.l	#$80,d0, basepage+$80: command line
 	movea.l	d0,a0
 	moveq	#0,d0
 	move.b	(a0),d0
 	move.l	d0,-(sp)
-	move.l	-$7ff8(a6),d0
-	bra.w	c_001dc
-c_00190:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	lea	-$7f6c(a6),a1
-	jsr	$146c(a5)			; a string variable's value (a1)
+	move.l	i(a6),d0
+	bra.w	.l001dc
+.l00190:
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	lea	name_str(a6),a1
+	jsr	$146c(a5)			; rt_string_var_value: value of the string variable a1: copies it into a new temporary (also FIELD strings); out d0 = address, d1 = length
 	move.w	d1,d3
 	move.l	d0,d2
-	move.l	-$7fec(a6),d0
+	move.l	basepage(a6),d0
 	dc.w	$d0bc,$0000,$0080		; add.l	#$80,d0
-	add.l	-$7ff8(a6),d0
+	add.l	i(a6),d0
 	movea.l	d0,a0
 	moveq	#0,d0
 	move.b	(a0),d0
-	jsr	$1548(a5)			; CHR$(d0)
-	jsr	$14d8(a5)			; UPPER$
-	jsr	$13dc(a5)			; the string before (d2) + the string
-	lea	-$7f6c(a6),a2
-	jsr	$1450(a5)			; a string variable (a2) = the string
+	jsr	$1548(a5)			; rt_chr: CHR$(d0): out d0/d1 = one-character temporary string
+	jsr	$14d8(a5)			; rt_upper: UPPER$: converts the string d0/d1 to upper case in place (incl. Atari characters >= $80)
+	jsr	$13dc(a5)			; rt_string_concat: string concatenation: new temporary = string d2/d3 (left) + string d0/d1; out d0/d1; too long -> ERROR 15
+	lea	name_str(a6),a2
+	jsr	$1450(a5)			; rt_string_assign: assigns the string d0/d1 to the string variable at a2 (allocates in the string heap with back pointer; GC, ERROR 7 when full)
 	move.l	$6c(a5),$68(a5)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7ff8(a6),d0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	i(a6),d0
 	addq.l	#1,d0
-	move.l	d0,-$7ff8(a6)
-c_001dc:
+	move.l	d0,i(a6)
+.l001dc:
 	cmp.l	(sp),d0
-	ble.w	c_00190
+	ble.w	.l00190
 	addq.l	#4,sp
+
 line_10:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	lea	-$7f6c(a6),a1
-	jsr	$146c(a5)			; a string variable's value (a1)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	lea	name_str(a6),a1
+	jsr	$146c(a5)			; rt_string_var_value: value of the string variable a1: copies it into a new temporary (also FIELD strings); out d0 = address, d1 = length
 	move.l	d0,-(sp)
 	move.w	d1,-(sp)
-	jsr	(c_01c76-code).l
-	lea	-$7f66(a6),a0
+	jsr	(fn_trim-code).l
+	lea	s_str(a6),a0
 	move.w	(sp)+,-(a0)
 	movea.l	(sp)+,a1
 	move.l	a1,-(a0)
 	move.l	a0,-(a1)
 	move.l	$6c(a5),$68(a5)
+
+;------------------------------------------------------------------------------
+; Loop over the trailing options of the command line until name$ no longer gets shorter.
+;------------------------------------------------------------------------------
 line_11:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-c_00210:
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+
+parse_options_loop:
 	move.l	$6c(a5),$68(a5)
+
 line_12:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#0,d0
-	move.w	-$7f68(a6),d0
-	move.l	d0,-$7fbc(a6)
+	move.w	name_len(a6),d0
+	move.l	d0,length(a6)
 	move.l	$6c(a5),$68(a5)
+
+;------------------------------------------------------------------------------
+; Option " -NOINF" at the end: removed from name$, noinf_flag = 1 (piece $13F is then not linked in).
+;------------------------------------------------------------------------------
 line_13:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#7,d1
-	lea	-$7f6c(a6),a2
+	lea	name_str(a6),a2
 	move.w	$4(a2),d0
 	sub.w	d1,d0
-	bcc.s	c_0023e
+	bcc.s	.l0023e
 	moveq	#0,d0
-c_0023e:
+.l0023e:
 	addq.w	#1,d0
-	jsr	$17f0(a5)			; MID$(a2's string, d0, d1); LEFT$ when from 1
-	jsr	$14d8(a5)			; UPPER$
+	jsr	$17f0(a5)			; rt_mid: MID$(string variable a2, start d0, length d1) (LEFT$ from 1, RIGHT$): out d0/d1 = new temporary string
+	jsr	$14d8(a5)			; rt_upper: UPPER$: converts the string d0/d1 to upper case in place (incl. Atari characters >= $80)
 	move.w	d1,d3
 	move.l	d0,d2
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	7,' -NOINF'
-	jsr	$14c0(a5)			; the string before (d2) against the string (d0): flags as for cmp of (right - left), as for numbers
+	jsr	$14c0(a5)			; rt_string_compare: compares the string d2/d3 (left) with d0/d1 (right): flags as for cmp of right - left
 	bne.w	line_14
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#0,d1
-	move.w	-$7f68(a6),d1
+	move.w	name_len(a6),d1
 	subq.l	#7,d1
 	moveq	#1,d0
-	lea	-$7f6c(a6),a2
-	jsr	$17f0(a5)			; MID$(a2's string, d0, d1); LEFT$ when from 1
-	lea	-$7f6c(a6),a2
-	jsr	$1450(a5)			; a string variable (a2) = the string
+	lea	name_str(a6),a2
+	jsr	$17f0(a5)			; rt_mid: MID$(string variable a2, start d0, length d1) (LEFT$ from 1, RIGHT$): out d0/d1 = new temporary string
+	lea	name_str(a6),a2
+	jsr	$1450(a5)			; rt_string_assign: assigns the string d0/d1 to the string variable at a2 (allocates in the string heap with back pointer; GC, ERROR 7 when full)
 	move.l	$6c(a5),$68(a5)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	lea	-$7f6c(a6),a1
-	jsr	$146c(a5)			; a string variable's value (a1)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	lea	name_str(a6),a1
+	jsr	$146c(a5)			; rt_string_var_value: value of the string variable a1: copies it into a new temporary (also FIELD strings); out d0 = address, d1 = length
 	move.l	d0,-(sp)
 	move.w	d1,-(sp)
-	jsr	(c_01c76-code).l
-	lea	-$7f66(a6),a0
+	jsr	(fn_trim-code).l
+	lea	s_str(a6),a0
 	move.w	(sp)+,-(a0)
 	movea.l	(sp)+,a1
 	move.l	a1,-(a0)
 	move.l	a0,-(a1)
 	move.l	$6c(a5),$68(a5)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#1,d0
-	move.l	d0,-$7fd8(a6)
+	move.l	d0,noinf_flag(a6)
+
+;------------------------------------------------------------------------------
+; GOSUB the " -XYZ" J/N option parser (line_144) and the " -nnn" number option parser (line_138).
+;------------------------------------------------------------------------------
 line_14:
 	move.l	$6c(a5),$68(a5)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	jsr	(line_144-code).l
+
 line_15:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	jsr	(line_138-code).l
+
 line_16:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#0,d0
-	move.w	-$7f68(a6),d0
-	cmp.l	-$7fbc(a6),d0
-	bne.w	c_00210
+	move.w	name_len(a6),d0
+	cmp.l	length(a6),d0
+	bne.w	parse_options_loop
 	move.l	$6c(a5),$68(a5)
+
+;------------------------------------------------------------------------------
+; A comma in name$: everything after it (plus a trailing ",") goes to extra$, the list of
+; further compiled programs whose library needs are also taken into account.
+;------------------------------------------------------------------------------
 line_17:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	lea	-$7f6c(a6),a1
-	jsr	$146c(a5)			; a string variable's value (a1)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	lea	name_str(a6),a1
+	jsr	$146c(a5)			; rt_string_var_value: value of the string variable a1: copies it into a new temporary (also FIELD strings); out d0 = address, d1 = length
 	move.w	d1,d3
 	move.l	d0,d2
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	1,','
 	moveq	#1,d4
-	jsr	$1554(a5)			; INSTR: the start in d4 (1 when left out), the string in d2 and d3, what is looked for in d0 and d1
-	move.l	d0,-$7fdc(a6)
+	jsr	$1554(a5)			; rt_instr: INSTR: finds d0/d1 in the string d2/d3 from position d4 (1 when left out); out d0 = position or 0
+	move.l	d0,pos(a6)
 	move.l	$6c(a5),$68(a5)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fdc(a6),d0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	pos(a6),d0
 	tst.l	d0
 	beq.w	line_18
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fdc(a6),d0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	pos(a6),d0
 	addq.l	#1,d0
 	moveq	#-1,d1
-	lea	-$7f6c(a6),a2
-	jsr	$17f0(a5)			; MID$(a2's string, d0, d1); LEFT$ when from 1
+	lea	name_str(a6),a2
+	jsr	$17f0(a5)			; rt_mid: MID$(string variable a2, start d0, length d1) (LEFT$ from 1, RIGHT$): out d0/d1 = new temporary string
 	move.w	d1,d3
 	move.l	d0,d2
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	1,','
-	jsr	$13dc(a5)			; the string before (d2) + the string
-	lea	-$7f7e(a6),a2
-	jsr	$1450(a5)			; a string variable (a2) = the string
+	jsr	$13dc(a5)			; rt_string_concat: string concatenation: new temporary = string d2/d3 (left) + string d0/d1; out d0/d1; too long -> ERROR 15
+	lea	extra_str(a6),a2
+	jsr	$1450(a5)			; rt_string_assign: assigns the string d0/d1 to the string variable at a2 (allocates in the string heap with back pointer; GC, ERROR 7 when full)
 	move.l	$6c(a5),$68(a5)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fdc(a6),d1
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	pos(a6),d1
 	subq.l	#1,d1
 	moveq	#1,d0
-	lea	-$7f6c(a6),a2
-	jsr	$17f0(a5)			; MID$(a2's string, d0, d1); LEFT$ when from 1
-	lea	-$7f6c(a6),a2
-	jsr	$1450(a5)			; a string variable (a2) = the string
+	lea	name_str(a6),a2
+	jsr	$17f0(a5)			; rt_mid: MID$(string variable a2, start d0, length d1) (LEFT$ from 1, RIGHT$): out d0/d1 = new temporary string
+	lea	name_str(a6),a2
+	jsr	$1450(a5)			; rt_string_assign: assigns the string d0/d1 to the string variable at a2 (allocates in the string heap with back pointer; GC, ERROR 7 when full)
 	move.l	$6c(a5),$68(a5)
+
 line_18:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	lea	-$7f6c(a6),a1
-	jsr	$146c(a5)			; a string variable's value (a1)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	lea	name_str(a6),a1
+	jsr	$146c(a5)			; rt_string_var_value: value of the string variable a1: copies it into a new temporary (also FIELD strings); out d0 = address, d1 = length
 	move.l	d0,-(sp)
 	move.w	d1,-(sp)
-	jsr	(c_01c76-code).l
-	lea	-$7f66(a6),a0
+	jsr	(fn_trim-code).l
+	lea	s_str(a6),a0
 	move.w	(sp)+,-(a0)
 	movea.l	(sp)+,a1
 	move.l	a1,-(a0)
 	move.l	a0,-(a1)
 	move.l	$6c(a5),$68(a5)
+
+;------------------------------------------------------------------------------
+; Splits name$ at the last "\" or ":": dir$ (-$7f90) = the directory part, name$ = the file name.
+;------------------------------------------------------------------------------
 line_19:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	lea	-$7f6c(a6),a1
-	jsr	$146c(a5)			; a string variable's value (a1)
-	jsr	$14e0(a5)			; MIRROR$
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	lea	name_str(a6),a1
+	jsr	$146c(a5)			; rt_string_var_value: value of the string variable a1: copies it into a new temporary (also FIELD strings); out d0 = address, d1 = length
+	jsr	$14e0(a5)			; rt_mirror: MIRROR$: new temporary = the string d0/d1 reversed
 	move.w	d1,d3
 	move.l	d0,d2
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	1,'\'
-	jsr	$13dc(a5)			; the string before (d2) + the string
+	jsr	$13dc(a5)			; rt_string_concat: string concatenation: new temporary = string d2/d3 (left) + string d0/d1; out d0/d1; too long -> ERROR 15
 	move.w	d1,d3
 	move.l	d0,d2
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	1,'\'
 	moveq	#1,d4
-	jsr	$1554(a5)			; INSTR: the start in d4 (1 when left out), the string in d2 and d3, what is looked for in d0 and d1
+	jsr	$1554(a5)			; rt_instr: INSTR: finds d0/d1 in the string d2/d3 from position d4 (1 when left out); out d0 = position or 0
 	move.l	d0,d1
 	move.l	d1,-(sp)
-	lea	-$7f6c(a6),a1
-	jsr	$146c(a5)			; a string variable's value (a1)
-	jsr	$14e0(a5)			; MIRROR$
+	lea	name_str(a6),a1
+	jsr	$146c(a5)			; rt_string_var_value: value of the string variable a1: copies it into a new temporary (also FIELD strings); out d0 = address, d1 = length
+	jsr	$14e0(a5)			; rt_mirror: MIRROR$: new temporary = the string d0/d1 reversed
 	move.w	d1,d3
 	move.l	d0,d2
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	1,':'
-	jsr	$13dc(a5)			; the string before (d2) + the string
+	jsr	$13dc(a5)			; rt_string_concat: string concatenation: new temporary = string d2/d3 (left) + string d0/d1; out d0/d1; too long -> ERROR 15
 	move.w	d1,d3
 	move.l	d0,d2
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	1,':'
 	moveq	#1,d4
-	jsr	$1554(a5)			; INSTR: the start in d4 (1 when left out), the string in d2 and d3, what is looked for in d0 and d1
+	jsr	$1554(a5)			; rt_instr: INSTR: finds d0/d1 in the string d2/d3 from position d4 (1 when left out); out d0 = position or 0
 	move.l	(sp)+,d1
 	cmp.l	d1,d0
-	ble.s	c_003fa
+	ble.s	.l003fa
 	move.l	d1,d0
-c_003fa:
+.l003fa:
 	subq.l	#1,d0
-	move.l	d0,-$7fdc(a6)
+	move.l	d0,pos(a6)
 	move.l	$6c(a5),$68(a5)
+
 line_20:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#0,d1
-	move.w	-$7f68(a6),d1
-	sub.l	-$7fdc(a6),d1
+	move.w	name_len(a6),d1
+	sub.l	pos(a6),d1
 	moveq	#1,d0
-	lea	-$7f6c(a6),a2
-	jsr	$17f0(a5)			; MID$(a2's string, d0, d1); LEFT$ when from 1
-	lea	-$7f90(a6),a2
-	jsr	$1450(a5)			; a string variable (a2) = the string
+	lea	name_str(a6),a2
+	jsr	$17f0(a5)			; rt_mid: MID$(string variable a2, start d0, length d1) (LEFT$ from 1, RIGHT$): out d0/d1 = new temporary string
+	lea	a_str(a6),a2
+	jsr	$1450(a5)			; rt_string_assign: assigns the string d0/d1 to the string variable at a2 (allocates in the string heap with back pointer; GC, ERROR 7 when full)
 	move.l	$6c(a5),$68(a5)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fdc(a6),d1
-	lea	-$7f6c(a6),a2
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	pos(a6),d1
+	lea	name_str(a6),a2
 	move.w	$4(a2),d0
 	sub.w	d1,d0
-	bcc.s	c_00442
+	bcc.s	.l00442
 	moveq	#0,d0
-c_00442:
+.l00442:
 	addq.w	#1,d0
-	jsr	$17f0(a5)			; MID$(a2's string, d0, d1); LEFT$ when from 1
-	lea	-$7f6c(a6),a2
-	jsr	$1450(a5)			; a string variable (a2) = the string
+	jsr	$17f0(a5)			; rt_mid: MID$(string variable a2, start d0, length d1) (LEFT$ from 1, RIGHT$): out d0/d1 = new temporary string
+	lea	name_str(a6),a2
+	jsr	$1450(a5)			; rt_string_assign: assigns the string d0/d1 to the string variable at a2 (allocates in the string heap with back pointer; GC, ERROR 7 when full)
 	move.l	$6c(a5),$68(a5)
+
+;------------------------------------------------------------------------------
+; dir$ starts with "X:": drive = that letter, path$ = that drive's current path (Dgetpath).
+;------------------------------------------------------------------------------
 line_21:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	lea	-$7f90(a6),a1
-	jsr	$146c(a5)			; a string variable's value (a1)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	lea	a_str(a6),a1
+	jsr	$146c(a5)			; rt_string_var_value: value of the string variable a1: copies it into a new temporary (also FIELD strings); out d0 = address, d1 = length
 	move.w	d1,d3
 	move.l	d0,d2
 	moveq	#2,d0
 	subq.w	#1,d0
 	ext.l	d0
-	bmi.s	c_00476
+	bmi.s	.l00476
 	add.l	d0,d2
 	sub.w	d0,d3
-	bcc.s	c_00476
+	bcc.s	.l00476
 	clr.w	d3
-c_00476:
+.l00476:
 	moveq	#1,d0
 	cmp.w	d3,d0
-	bcc.s	c_0047e
+	bcc.s	.l0047e
 	move.w	d0,d3
-c_0047e:
-	jsr	$13ec(a5)			; a string constant, after the call
+.l0047e:
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	1,':'
-	jsr	$14c0(a5)			; the string before (d2) against the string (d0): flags as for cmp of (right - left), as for numbers
+	jsr	$14c0(a5)			; rt_string_compare: compares the string d2/d3 (left) with d0/d1 (right): flags as for cmp of right - left
 	bne.w	line_26
+
 line_22:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	lea	-$7f90(a6),a2
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	lea	a_str(a6),a2
 	moveq	#1,d0
-	jsr	$13b4(a5)			; ASC(a2's string) (from d0, 1)
+	jsr	$13b4(a5)			; rt_asc: ASC/MID$ byte of the string variable a2 at position d0 (1-based): d0 = character code, 0 past the end; handles FIELD strings
 	dc.w	$90bc,$0000,$0041		; sub.l	#$41,d0
-	move.l	d0,-$7ffc(a6)
+	move.l	d0,drive(a6)
 	move.l	$6c(a5),$68(a5)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#3,d0
 	moveq	#-1,d1
-	lea	-$7f90(a6),a2
-	jsr	$17f0(a5)			; MID$(a2's string, d0, d1); LEFT$ when from 1
-	lea	-$7f90(a6),a2
-	jsr	$1450(a5)			; a string variable (a2) = the string
+	lea	a_str(a6),a2
+	jsr	$17f0(a5)			; rt_mid: MID$(string variable a2, start d0, length d1) (LEFT$ from 1, RIGHT$): out d0/d1 = new temporary string
+	lea	a_str(a6),a2
+	jsr	$1450(a5)			; rt_string_assign: assigns the string d0/d1 to the string variable at a2 (allocates in the string heap with back pointer; GC, ERROR 7 when full)
 	move.l	$6c(a5),$68(a5)
+
 line_23:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fac(a6),-$8000(a6)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7ffc(a6),d0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	buffer(a6),ptr(a6)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	drive(a6),d0
 	addq.l	#1,d0
 	move.w	d0,-(sp)
-	move.l	-$8000(a6),d0
+	move.l	ptr(a6),d0
 	ext.l	d0
 	move.w	d0,-(sp)
-	move.l	-$8000(a6),d0
+	move.l	ptr(a6),d0
 	swap	d0
 	ext.l	d0
 	move.w	d0,-(sp)
 	moveq	#71,d0
 	move.w	d0,-(sp)
-	jsr	$1690(a5)
+	jsr	$1690(a5)			; rt_gemdos: GEMDOS call (trap #1) with the parameters on the caller's stack; events disabled meanwhile; out d0 with flags set
 	addq.l	#8,sp
-	move.l	d0,-$7fc4(a6)
+	move.l	d0,result(a6)
+
 line_24:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7ffc(a6),d0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	drive(a6),d0
 	dc.w	$d0bc,$0000,$0041		; add.l	#$41,d0
-	jsr	$1548(a5)			; CHR$(d0)
+	jsr	$1548(a5)			; rt_chr: CHR$(d0): out d0/d1 = one-character temporary string
 	move.w	d1,d3
 	move.l	d0,d2
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	1,':'
-	jsr	$13dc(a5)			; the string before (d2) + the string
-	lea	-$7f8a(a6),a2
-	jsr	$1450(a5)			; a string variable (a2) = the string
+	jsr	$13dc(a5)			; rt_string_concat: string concatenation: new temporary = string d2/d3 (left) + string d0/d1; out d0/d1; too long -> ERROR 15
+	lea	path_str(a6),a2
+	jsr	$1450(a5)			; rt_string_assign: assigns the string d0/d1 to the string variable at a2 (allocates in the string heap with back pointer; GC, ERROR 7 when full)
 	move.l	$6c(a5),$68(a5)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-c_00530:
-	move.l	-$8000(a6),d0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+.l00530:
+	move.l	ptr(a6),d0
 	movea.l	d0,a0
 	moveq	#0,d0
 	move.b	(a0),d0
 	tst.l	d0
-	beq.w	c_00580
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	lea	-$7f8a(a6),a1
-	jsr	$146c(a5)			; a string variable's value (a1)
+	beq.w	.l00580
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	lea	path_str(a6),a1
+	jsr	$146c(a5)			; rt_string_var_value: value of the string variable a1: copies it into a new temporary (also FIELD strings); out d0 = address, d1 = length
 	move.w	d1,d3
 	move.l	d0,d2
-	move.l	-$8000(a6),d0
+	move.l	ptr(a6),d0
 	movea.l	d0,a0
 	moveq	#0,d0
 	move.b	(a0),d0
-	jsr	$1548(a5)			; CHR$(d0)
-	jsr	$13dc(a5)			; the string before (d2) + the string
-	lea	-$7f8a(a6),a2
-	jsr	$1450(a5)			; a string variable (a2) = the string
+	jsr	$1548(a5)			; rt_chr: CHR$(d0): out d0/d1 = one-character temporary string
+	jsr	$13dc(a5)			; rt_string_concat: string concatenation: new temporary = string d2/d3 (left) + string d0/d1; out d0/d1; too long -> ERROR 15
+	lea	path_str(a6),a2
+	jsr	$1450(a5)			; rt_string_assign: assigns the string d0/d1 to the string variable at a2 (allocates in the string heap with back pointer; GC, ERROR 7 when full)
 	move.l	$6c(a5),$68(a5)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	addq.l	#1,-$8000(a6)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	bra.w	c_00530
-c_00580:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	lea	-$7f8a(a6),a1
-	jsr	$146c(a5)			; a string variable's value (a1)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	addq.l	#1,ptr(a6)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	bra.w	.l00530
+.l00580:
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	lea	path_str(a6),a1
+	jsr	$146c(a5)			; rt_string_var_value: value of the string variable a1: copies it into a new temporary (also FIELD strings); out d0 = address, d1 = length
 	move.w	d1,d3
 	move.l	d0,d2
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	1,'\'
-	jsr	$13dc(a5)			; the string before (d2) + the string
-	lea	-$7f8a(a6),a2
-	jsr	$1450(a5)			; a string variable (a2) = the string
+	jsr	$13dc(a5)			; rt_string_concat: string concatenation: new temporary = string d2/d3 (left) + string d0/d1; out d0/d1; too long -> ERROR 15
+	lea	path_str(a6),a2
+	jsr	$1450(a5)			; rt_string_assign: assigns the string d0/d1 to the string variable at a2 (allocates in the string heap with back pointer; GC, ERROR 7 when full)
 	move.l	$6c(a5),$68(a5)
+
 line_25:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+
+;------------------------------------------------------------------------------
+; dir$ starts with "\": path$ = the drive's root only. Then path$ = path$ + dir$.
+;------------------------------------------------------------------------------
 line_26:
 	move.l	$6c(a5),$68(a5)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#1,d1
 	moveq	#1,d0
-	lea	-$7f90(a6),a2
-	jsr	$17f0(a5)			; MID$(a2's string, d0, d1); LEFT$ when from 1
+	lea	a_str(a6),a2
+	jsr	$17f0(a5)			; rt_mid: MID$(string variable a2, start d0, length d1) (LEFT$ from 1, RIGHT$): out d0/d1 = new temporary string
 	move.w	d1,d3
 	move.l	d0,d2
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	1,'\'
-	jsr	$14c0(a5)			; the string before (d2) against the string (d0): flags as for cmp of (right - left), as for numbers
+	jsr	$14c0(a5)			; rt_string_compare: compares the string d2/d3 (left) with d0/d1 (right): flags as for cmp of right - left
 	bne.w	line_27
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#3,d1
 	moveq	#1,d0
-	lea	-$7f8a(a6),a2
-	jsr	$17f0(a5)			; MID$(a2's string, d0, d1); LEFT$ when from 1
-	lea	-$7f8a(a6),a2
-	jsr	$1450(a5)			; a string variable (a2) = the string
+	lea	path_str(a6),a2
+	jsr	$17f0(a5)			; rt_mid: MID$(string variable a2, start d0, length d1) (LEFT$ from 1, RIGHT$): out d0/d1 = new temporary string
+	lea	path_str(a6),a2
+	jsr	$1450(a5)			; rt_string_assign: assigns the string d0/d1 to the string variable at a2 (allocates in the string heap with back pointer; GC, ERROR 7 when full)
 	move.l	$6c(a5),$68(a5)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#2,d0
 	moveq	#-1,d1
-	lea	-$7f90(a6),a2
-	jsr	$17f0(a5)			; MID$(a2's string, d0, d1); LEFT$ when from 1
-	lea	-$7f90(a6),a2
-	jsr	$1450(a5)			; a string variable (a2) = the string
+	lea	a_str(a6),a2
+	jsr	$17f0(a5)			; rt_mid: MID$(string variable a2, start d0, length d1) (LEFT$ from 1, RIGHT$): out d0/d1 = new temporary string
+	lea	a_str(a6),a2
+	jsr	$1450(a5)			; rt_string_assign: assigns the string d0/d1 to the string variable at a2 (allocates in the string heap with back pointer; GC, ERROR 7 when full)
 	move.l	$6c(a5),$68(a5)
+
 line_27:
 	move.l	$6c(a5),$68(a5)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	lea	-$7f8a(a6),a1
-	jsr	$146c(a5)			; a string variable's value (a1)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	lea	path_str(a6),a1
+	jsr	$146c(a5)			; rt_string_var_value: value of the string variable a1: copies it into a new temporary (also FIELD strings); out d0 = address, d1 = length
 	move.w	d1,d3
 	move.l	d0,d2
-	lea	-$7f90(a6),a1
-	jsr	$146c(a5)			; a string variable's value (a1)
-	jsr	$13dc(a5)			; the string before (d2) + the string
-	lea	-$7f8a(a6),a2
-	jsr	$1450(a5)			; a string variable (a2) = the string
+	lea	a_str(a6),a1
+	jsr	$146c(a5)			; rt_string_var_value: value of the string variable a1: copies it into a new temporary (also FIELD strings); out d0 = address, d1 = length
+	jsr	$13dc(a5)			; rt_string_concat: string concatenation: new temporary = string d2/d3 (left) + string d0/d1; out d0/d1; too long -> ERROR 15
+	lea	path_str(a6),a2
+	jsr	$1450(a5)			; rt_string_assign: assigns the string d0/d1 to the string variable at a2 (allocates in the string heap with back pointer; GC, ERROR 7 when full)
 	move.l	$6c(a5),$68(a5)
+
 line_28:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-c_00644:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	jsr	$1688(a5)			; MOUSEON
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	jsr	$168c(a5)			; MOUSEOFF
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+
+;------------------------------------------------------------------------------
+; Mouse on/off; the program to link is chosen from here on (also the entry when not compiled).
+;------------------------------------------------------------------------------
+select_program:
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	jsr	$1688(a5)			; rt_mouseon: MOUSEON: decrements the Line-A hide count, shows the mouse when it reaches 0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	jsr	$168c(a5)			; rt_mouseoff: MOUSEOFF: hides the mouse (or increments the hide count)
+
 line_29:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	lea	-$7f8a(a6),a1
-	jsr	$146c(a5)			; a string variable's value (a1)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	lea	path_str(a6),a1
+	jsr	$146c(a5)			; rt_string_var_value: value of the string variable a1: copies it into a new temporary (also FIELD strings); out d0 = address, d1 = length
 	move.w	d1,d3
 	move.l	d0,d2
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	5,'*.PRG'
-	jsr	$13dc(a5)			; the string before (d2) + the string
-	lea	-$7f84(a6),a2
-	jsr	$1450(a5)			; a string variable (a2) = the string
+	jsr	$13dc(a5)			; rt_string_concat: string concatenation: new temporary = string d2/d3 (left) + string d0/d1; out d0/d1; too long -> ERROR 15
+	lea	mask_str(a6),a2
+	jsr	$1450(a5)			; rt_string_assign: assigns the string d0/d1 to the string variable at a2 (allocates in the string heap with back pointer; GC, ERROR 7 when full)
 	move.l	$6c(a5),$68(a5)
+
+;------------------------------------------------------------------------------
+; No name given: FILESELECT with mask$ = path$+"*.PRG" (fsel_result in -$7fb4); else fsel_result = 1.
+;------------------------------------------------------------------------------
 line_30:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#0,d0
-	move.w	-$7f68(a6),d0
+	move.w	name_len(a6),d0
 	tst.l	d0
-	bne.w	c_006be
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	jsr	$1688(a5)			; MOUSEON
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	lea	-$7f84(a6),a0
-	lea	-$7f6c(a6),a1
-	jsr	$169c(a5)			; FILESELECT (path a0, name a1, result)
-	move.l	d0,-$7fb4(a6)
+	bne.w	.l006be
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	jsr	$1688(a5)			; rt_mouseon: MOUSEON: decrements the Line-A hide count, shows the mouse when it reaches 0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	lea	mask_str(a6),a0
+	lea	name_str(a6),a1
+	jsr	$169c(a5)			; rt_fileselect: FILESELECT: fsel_input with path (string variable a0) and name (a1); writes the results back; out d0 = exit button (0 = Cancel)
+	move.l	d0,fsel_result(a6)
 	move.l	$6c(a5),$68(a5)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	jsr	$168c(a5)			; MOUSEOFF
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	jsr	$168c(a5)			; rt_mouseoff: MOUSEOFF: hides the mouse (or increments the hide count)
 	bra.w	line_31
-c_006be:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+.l006be:
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#1,d0
-	move.l	d0,-$7fb4(a6)
+	move.l	d0,fsel_result(a6)
+
+;------------------------------------------------------------------------------
+; END when the selector was cancelled or no name was chosen.
+;------------------------------------------------------------------------------
 line_31:
 	move.l	$6c(a5),$68(a5)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#1,d1
-	cmp.l	-$7fb4(a6),d1
+	cmp.l	fsel_result(a6),d1
 	sne	d1
 	moveq	#0,d0
-	move.w	-$7f68(a6),d0
+	move.w	name_len(a6),d0
 	tst.l	d0
 	seq	d0
 	or.w	d1,d0
@@ -708,235 +832,277 @@ line_31:
 	move.l	$6c(a5),$68(a5)
 	tst.l	d0
 	beq.w	line_32
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	jsr	$1390(a5)			; END
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	jsr	$1390(a5)			; rt_end: END: restores the system (events, vectors, screen, VDI/AES), closes files and exits the program
+
+;------------------------------------------------------------------------------
+; With an extension: ".PRG" is removed; any other extension prints
+; "Only .PRG files can be processed!", waits for a key and ENDs.
+;------------------------------------------------------------------------------
 line_32:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	lea	-$7f6c(a6),a1
-	jsr	$146c(a5)			; a string variable's value (a1)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	lea	name_str(a6),a1
+	jsr	$146c(a5)			; rt_string_var_value: value of the string variable a1: copies it into a new temporary (also FIELD strings); out d0 = address, d1 = length
 	move.w	d1,d3
 	move.l	d0,d2
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	1,'.'
 	moveq	#1,d4
-	jsr	$1554(a5)			; INSTR: the start in d4 (1 when left out), the string in d2 and d3, what is looked for in d0 and d1
+	jsr	$1554(a5)			; rt_instr: INSTR: finds d0/d1 in the string d2/d3 from position d4 (1 when left out); out d0 = position or 0
 	move.l	$6c(a5),$68(a5)
 	tst.l	d0
 	beq.w	line_39
+
 line_33:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#4,d1
-	lea	-$7f6c(a6),a2
+	lea	name_str(a6),a2
 	move.w	$4(a2),d0
 	sub.w	d1,d0
-	bcc.s	c_0073a
+	bcc.s	.l0073a
 	moveq	#0,d0
-c_0073a:
+.l0073a:
 	addq.w	#1,d0
-	jsr	$17f0(a5)			; MID$(a2's string, d0, d1); LEFT$ when from 1
+	jsr	$17f0(a5)			; rt_mid: MID$(string variable a2, start d0, length d1) (LEFT$ from 1, RIGHT$): out d0/d1 = new temporary string
 	move.w	d1,d3
 	move.l	d0,d2
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	4,'.PRG',$cb
-	jsr	$14c0(a5)			; the string before (d2) against the string (d0): flags as for cmp of (right - left), as for numbers
+	jsr	$14c0(a5)			; rt_string_compare: compares the string d2/d3 (left) with d0/d1 (right): flags as for cmp of right - left
 	bne.w	line_36
+
 line_34:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#0,d1
-	move.w	-$7f68(a6),d1
+	move.w	name_len(a6),d1
 	subq.l	#4,d1
 	moveq	#1,d0
-	lea	-$7f6c(a6),a2
-	jsr	$17f0(a5)			; MID$(a2's string, d0, d1); LEFT$ when from 1
-	lea	-$7f6c(a6),a2
-	jsr	$1450(a5)			; a string variable (a2) = the string
+	lea	name_str(a6),a2
+	jsr	$17f0(a5)			; rt_mid: MID$(string variable a2, start d0, length d1) (LEFT$ from 1, RIGHT$): out d0/d1 = new temporary string
+	lea	name_str(a6),a2
+	jsr	$1450(a5)			; rt_string_assign: assigns the string d0/d1 to the string variable at a2 (allocates in the string heap with back pointer; GC, ERROR 7 when full)
 	move.l	$6c(a5),$68(a5)
+
 line_35:
 	bra.w	line_38
+
 line_36:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	47,$07,$1b,'l? Nur .PRG-Dateien k',$94,'nnen bearbeitet werden!'
-	jsr	$13e0(a5)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$13e0(a5)			; rt_print_string: PRINT of the string d0 (address)/d1 (length) on the current output, no separator
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#1,d0
-	jsr	$1540(a5)			; INPUT$(n,channel): the channel chosen before it (jsr $1460(a5))
-	lea	-$7f90(a6),a2
-	jsr	$1450(a5)			; a string variable (a2) = the string
+	jsr	$1540(a5)			; rt_input_chars: INPUT$(n[,channel]): reads d0 characters from the input channel (chosen with rt_input_channel); out d0/d1 = temporary string
+	lea	a_str(a6),a2
+	jsr	$1450(a5)			; rt_string_assign: assigns the string d0/d1 to the string variable at a2 (allocates in the string heap with back pointer; GC, ERROR 7 when full)
 	move.l	$6c(a5),$68(a5)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	jsr	$1390(a5)			; END
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	jsr	$1390(a5)			; rt_end: END: restores the system (events, vectors, screen, VDI/AES), closes files and exits the program
+
 line_37:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+
 line_38:
 	move.l	$6c(a5),$68(a5)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+
+;------------------------------------------------------------------------------
+; name$ = the directory part of mask$ + name$ (full name without extension).
+;------------------------------------------------------------------------------
 line_39:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	lea	-$7f84(a6),a1
-	jsr	$146c(a5)			; a string variable's value (a1)
-	jsr	$14e0(a5)			; MIRROR$
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	lea	mask_str(a6),a1
+	jsr	$146c(a5)			; rt_string_var_value: value of the string variable a1: copies it into a new temporary (also FIELD strings); out d0 = address, d1 = length
+	jsr	$14e0(a5)			; rt_mirror: MIRROR$: new temporary = the string d0/d1 reversed
 	move.w	d1,d3
 	move.l	d0,d2
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	1,'\'
-	jsr	$13dc(a5)			; the string before (d2) + the string
+	jsr	$13dc(a5)			; rt_string_concat: string concatenation: new temporary = string d2/d3 (left) + string d0/d1; out d0/d1; too long -> ERROR 15
 	move.w	d1,d3
 	move.l	d0,d2
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	1,'\'
 	moveq	#1,d4
-	jsr	$1554(a5)			; INSTR: the start in d4 (1 when left out), the string in d2 and d3, what is looked for in d0 and d1
+	jsr	$1554(a5)			; rt_instr: INSTR: finds d0/d1 in the string d2/d3 from position d4 (1 when left out); out d0 = position or 0
 	move.l	d0,d1
 	move.l	d1,-(sp)
-	lea	-$7f84(a6),a1
-	jsr	$146c(a5)			; a string variable's value (a1)
-	jsr	$14e0(a5)			; MIRROR$
+	lea	mask_str(a6),a1
+	jsr	$146c(a5)			; rt_string_var_value: value of the string variable a1: copies it into a new temporary (also FIELD strings); out d0 = address, d1 = length
+	jsr	$14e0(a5)			; rt_mirror: MIRROR$: new temporary = the string d0/d1 reversed
 	move.w	d1,d3
 	move.l	d0,d2
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	1,':'
-	jsr	$13dc(a5)			; the string before (d2) + the string
+	jsr	$13dc(a5)			; rt_string_concat: string concatenation: new temporary = string d2/d3 (left) + string d0/d1; out d0/d1; too long -> ERROR 15
 	move.w	d1,d3
 	move.l	d0,d2
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	1,':'
 	moveq	#1,d4
-	jsr	$1554(a5)			; INSTR: the start in d4 (1 when left out), the string in d2 and d3, what is looked for in d0 and d1
+	jsr	$1554(a5)			; rt_instr: INSTR: finds d0/d1 in the string d2/d3 from position d4 (1 when left out); out d0 = position or 0
 	move.l	(sp)+,d1
 	cmp.l	d1,d0
-	ble.s	c_0084c
+	ble.s	.l0084c
 	move.l	d1,d0
-c_0084c:
+.l0084c:
 	subq.l	#1,d0
-	move.l	d0,-$7fdc(a6)
+	move.l	d0,pos(a6)
 	move.l	$6c(a5),$68(a5)
+
 line_40:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#0,d1
 	move.w	-$7f80(a6),d1
-	sub.l	-$7fdc(a6),d1
+	sub.l	pos(a6),d1
 	moveq	#1,d0
-	lea	-$7f84(a6),a2
-	jsr	$17f0(a5)			; MID$(a2's string, d0, d1); LEFT$ when from 1
+	lea	mask_str(a6),a2
+	jsr	$17f0(a5)			; rt_mid: MID$(string variable a2, start d0, length d1) (LEFT$ from 1, RIGHT$): out d0/d1 = new temporary string
 	move.w	d1,d3
 	move.l	d0,d2
-	lea	-$7f6c(a6),a1
-	jsr	$146c(a5)			; a string variable's value (a1)
-	jsr	$13dc(a5)			; the string before (d2) + the string
-	lea	-$7f6c(a6),a2
-	jsr	$1450(a5)			; a string variable (a2) = the string
+	lea	name_str(a6),a1
+	jsr	$146c(a5)			; rt_string_var_value: value of the string variable a1: copies it into a new temporary (also FIELD strings); out d0 = address, d1 = length
+	jsr	$13dc(a5)			; rt_string_concat: string concatenation: new temporary = string d2/d3 (left) + string d0/d1; out d0/d1; too long -> ERROR 15
+	lea	name_str(a6),a2
+	jsr	$1450(a5)			; rt_string_assign: assigns the string d0/d1 to the string variable at a2 (allocates in the string heap with back pointer; GC, ERROR 7 when full)
 	move.l	$6c(a5),$68(a5)
+
+;------------------------------------------------------------------------------
+; prg_name_mem / tmp_name_mem = MEMORY copies (C strings) of name$+".prg" and name$+".tmp".
+;------------------------------------------------------------------------------
 line_41:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	lea	-$7f6c(a6),a1
-	jsr	$146c(a5)			; a string variable's value (a1)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	lea	name_str(a6),a1
+	jsr	$146c(a5)			; rt_string_var_value: value of the string variable a1: copies it into a new temporary (also FIELD strings); out d0 = address, d1 = length
 	move.w	d1,d3
 	move.l	d0,d2
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	4,'.prg',$c9
-	jsr	$13dc(a5)			; the string before (d2) + the string
-	jsr	$1504(a5)			; MEMORY of a string (its copy)
-	move.l	d0,-$7fb0(a6)
+	jsr	$13dc(a5)			; rt_string_concat: string concatenation: new temporary = string d2/d3 (left) + string d0/d1; out d0/d1; too long -> ERROR 15
+	jsr	$1504(a5)			; rt_memory_string: MEMORY of a string: Mallocs a NUL-terminated copy of the string d0/d1; out d0 = address
+	move.l	d0,prg_name_mem(a6)
 	move.l	$6c(a5),$68(a5)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	lea	-$7f6c(a6),a1
-	jsr	$146c(a5)			; a string variable's value (a1)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	lea	name_str(a6),a1
+	jsr	$146c(a5)			; rt_string_var_value: value of the string variable a1: copies it into a new temporary (also FIELD strings); out d0 = address, d1 = length
 	move.w	d1,d3
 	move.l	d0,d2
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	4,'.tmp',$c9
-	jsr	$13dc(a5)			; the string before (d2) + the string
-	jsr	$1504(a5)			; MEMORY of a string (its copy)
-	move.l	d0,-$7fa4(a6)
+	jsr	$13dc(a5)			; rt_string_concat: string concatenation: new temporary = string d2/d3 (left) + string d0/d1; out d0/d1; too long -> ERROR 15
+	jsr	$1504(a5)			; rt_memory_string: MEMORY of a string: Mallocs a NUL-terminated copy of the string d0/d1; out d0 = address
+	move.l	d0,tmp_name_mem(a6)
 	move.l	$6c(a5),$68(a5)
+
+;------------------------------------------------------------------------------
+; DIM req%(1600) (BASLIB.REQ), needed%L(1000) (flag per library piece), piece_start%L(1000).
+;------------------------------------------------------------------------------
 line_42:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	move.l	#$640,d0
 	move.l	d0,-(sp)
 	move.w	#$80a6,d0
 	moveq	#1,d1
 	move.l	#$30010,d2
-	jsr	$13f0(a5)
+	jsr	$13f0(a5)			; rt_dim: DIM: creates the array whose pointer is at d0(a6); d1 = dimensions, d2 = element size (high word type), bounds on the stack; moves other arrays and clears the elements
 	addq.l	#4,sp
 	move.l	#$3e8,d0
 	move.l	d0,-(sp)
 	move.w	#$80ae,d0
 	moveq	#1,d1
 	move.l	#$20020,d2
-	jsr	$13f0(a5)
+	jsr	$13f0(a5)			; rt_dim: DIM: creates the array whose pointer is at d0(a6); d1 = dimensions, d2 = element size (high word type), bounds on the stack; moves other arrays and clears the elements
 	addq.l	#4,sp
 	move.l	#$3e8,d0
 	move.l	d0,-(sp)
 	move.w	#$80b2,d0
 	moveq	#1,d1
 	move.l	#$20020,d2
-	jsr	$13f0(a5)
+	jsr	$13f0(a5)			; rt_dim: DIM: creates the array whose pointer is at d0(a6); d1 = dimensions, d2 = element size (high word type), bounds on the stack; moves other arrays and clears the elements
 	addq.l	#4,sp
+
+;------------------------------------------------------------------------------
+; Looks for BASLIB.REQ in the current directory (OPEN "I"); when missing (EOF),
+; lib_dir$ = "c:\" if drive C exists (_drvbits bit 2), else "a:\".
+;------------------------------------------------------------------------------
 line_43:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#70,d1
 	moveq	#1,d0
 	movem.l	d0-d1,-(sp)
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	10,'baslib.req',$00
 	move.w	d1,d3
 	move.l	d0,d2
 	movem.l	(sp)+,d0-d1
 	moveq	#127,d4
 	addq.b	#1,d4
-	jsr	$16a0(a5)			; OPEN mode (d1, a character), channel (d0), name (d2), record length (d4; 128 if left out)
+	jsr	$16a0(a5)			; rt_open: OPEN mode d1 (I, O, A, U, R, P, V, C, M, K, F), channel d0, name d2/d3, record length d4 (128 if left out); unknown mode -> ERROR 54
+
 line_44:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#1,d0
-	jsr	$151c(a5)			; EOF
+	jsr	$151c(a5)			; rt_eof: EOF(channel d0): d0 = -1 at the end of file, else 0; not open -> ERROR 56
 	tst.l	d0
 	beq.w	line_47
+
 line_45:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	$4c2.l,d1
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	$4c2.l,d1			; _drvbits: bit 2 = drive C
 	moveq	#4,d0
 	and.l	d1,d0
 	tst.l	d0
-	beq.w	c_009a6
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	jsr	$13ec(a5)			; a string constant, after the call
+	beq.w	.l009a6
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	3,'c:\'
-	lea	-$7f72(a6),a2
-	jsr	$1450(a5)			; a string variable (a2) = the string
+	lea	lib_dir_str(a6),a2
+	jsr	$1450(a5)			; rt_string_assign: assigns the string d0/d1 to the string variable at a2 (allocates in the string heap with back pointer; GC, ERROR 7 when full)
 	move.l	$6c(a5),$68(a5)
 	bra.w	line_46
-c_009a6:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	jsr	$13ec(a5)			; a string constant, after the call
+.l009a6:
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	3,'a:\'
-	lea	-$7f72(a6),a2
-	jsr	$1450(a5)			; a string variable (a2) = the string
+	lea	lib_dir_str(a6),a2
+	jsr	$1450(a5)			; rt_string_assign: assigns the string d0/d1 to the string variable at a2 (allocates in the string heap with back pointer; GC, ERROR 7 when full)
 	move.l	$6c(a5),$68(a5)
+
 line_46:
-	bra.w	c_009dc
+	bra.w	close_req_probe
+
 line_47:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#0,d1
-	lea	-$7f72(a6),a2
-	jsr	$1450(a5)			; a string variable (a2) = the string
+	lea	lib_dir_str(a6),a2
+	jsr	$1450(a5)			; rt_string_assign: assigns the string d0/d1 to the string variable at a2 (allocates in the string heap with back pointer; GC, ERROR 7 when full)
 	move.l	$6c(a5),$68(a5)
+
 line_48:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-c_009dc:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+
+;------------------------------------------------------------------------------
+; CLOSE 1 after the BASLIB.REQ probe.
+;------------------------------------------------------------------------------
+close_req_probe:
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#1,d0
-	jsr	$14a8(a5)			; CLOSE
+	jsr	$14a8(a5)			; rt_close: CLOSE channel d0 (0: all channels 1-16)
+
+;------------------------------------------------------------------------------
+; BLOAD lib_dir$+"baslib.req" into req%().
+;------------------------------------------------------------------------------
 line_49:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	lea	-$7f72(a6),a1
-	jsr	$146c(a5)			; a string variable's value (a1)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	lea	lib_dir_str(a6),a1
+	jsr	$146c(a5)			; rt_string_var_value: value of the string variable a1: copies it into a new temporary (also FIELD strings); out d0 = address, d1 = length
 	move.w	d1,d3
 	move.l	d0,d2
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	10,'baslib.req',$c9
-	jsr	$13dc(a5)			; the string before (d2) + the string
-	lea	-$7f5a(a6),a0
+	jsr	$13dc(a5)			; rt_string_concat: string concatenation: new temporary = string d2/d3 (left) + string d0/d1; out d0/d1; too long -> ERROR 15
+	lea	req_arr(a6),a0
 	move.l	a0,d3
 	movea.l	d3,a0
 	move.l	(a0),d3
@@ -946,79 +1112,97 @@ line_49:
 	movea.l	d2,a0
 	move.l	(a0),d2
 	add.l	d3,d2
-	jsr	$16b8(a5)			; BLOAD name (d0), address (d2)
+	jsr	$16b8(a5)			; rt_bload: BLOAD name d0/d1, address d2: reads the whole file to the address
 	move.l	$6c(a5),$68(a5)
+
+;------------------------------------------------------------------------------
+; Scans req%(): every $FFFF ends a piece's list; piece_start%(++piece_count) = index after it.
+;------------------------------------------------------------------------------
 line_50:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#0,d0
-	move.l	d0,-$7ff8(a6)
+	move.l	d0,i(a6)
 	move.l	#$640,d0
 	move.l	d0,-(sp)
-	move.l	-$7ff8(a6),d0
-	bra.w	c_00a92
+	move.l	i(a6),d0
+	bra.w	piece_scan_loop_test
+
 line_51:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	movea.l	-$7f5a(a6),a2
-	move.l	-$7ff8(a6),d0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	movea.l	req_arr(a6),a2
+	move.l	i(a6),d0
 	add.l	d0,d0
 	adda.l	d0,a2
 	move.w	(a2),d0
 	ext.l	d0
 	tst.l	d0
-	bge.w	line_52
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	addq.l	#1,-$7fe0(a6)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7ff8(a6),d0
+	bge.w	line_52				; $FFFF ends a piece's list
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	addq.l	#1,piece_count(a6)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	i(a6),d0
 	addq.l	#1,d0
-	movea.l	-$7f4e(a6),a2
-	move.l	-$7fe0(a6),d1
+	movea.l	piece_startL_arr(a6),a2
+	move.l	piece_count(a6),d1
 	add.l	d1,d1
 	add.l	d1,d1
 	adda.l	d1,a2
 	move.l	d0,(a2)
+
 line_52:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7ff8(a6),d0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	i(a6),d0
 	addq.l	#1,d0
-	move.l	d0,-$7ff8(a6)
-c_00a92:
+	move.l	d0,i(a6)
+
+;------------------------------------------------------------------------------
+; FOR test of the req%() scan.
+;------------------------------------------------------------------------------
+piece_scan_loop_test:
 	cmp.l	(sp),d0
 	ble.w	line_51
 	addq.l	#4,sp
+
+;------------------------------------------------------------------------------
+; DIM lib%(25000) (the library code), rel%(25000) (BASLIB.REL), newpos%(25000).
+;------------------------------------------------------------------------------
 line_53:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	move.l	#$61a8,d0
 	move.l	d0,-(sp)
 	move.w	#$80aa,d0
 	moveq	#1,d1
 	move.l	#$30010,d2
-	jsr	$13f0(a5)
+	jsr	$13f0(a5)			; rt_dim: DIM: creates the array whose pointer is at d0(a6); d1 = dimensions, d2 = element size (high word type), bounds on the stack; moves other arrays and clears the elements
 	addq.l	#4,sp
 	move.l	#$61a8,d0
 	move.l	d0,-(sp)
 	move.w	#$80b6,d0
 	moveq	#1,d1
 	move.l	#$30010,d2
-	jsr	$13f0(a5)
+	jsr	$13f0(a5)			; rt_dim: DIM: creates the array whose pointer is at d0(a6); d1 = dimensions, d2 = element size (high word type), bounds on the stack; moves other arrays and clears the elements
 	addq.l	#4,sp
 	move.l	#$61a8,d0
 	move.l	d0,-(sp)
 	move.w	#$80ba,d0
 	moveq	#1,d1
 	move.l	#$30010,d2
-	jsr	$13f0(a5)
+	jsr	$13f0(a5)			; rt_dim: DIM: creates the array whose pointer is at d0(a6); d1 = dimensions, d2 = element size (high word type), bounds on the stack; moves other arrays and clears the elements
 	addq.l	#4,sp
+
+;------------------------------------------------------------------------------
+; BLOAD lib_dir$+"baslib_3" into lib%().
+;------------------------------------------------------------------------------
 line_54:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	lea	-$7f72(a6),a1
-	jsr	$146c(a5)			; a string variable's value (a1)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	lea	lib_dir_str(a6),a1
+	jsr	$146c(a5)			; rt_string_var_value: value of the string variable a1: copies it into a new temporary (also FIELD strings); out d0 = address, d1 = length
 	move.w	d1,d3
 	move.l	d0,d2
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	8,'baslib_3',$c9
-	jsr	$13dc(a5)			; the string before (d2) + the string
-	lea	-$7f56(a6),a0
+	jsr	$13dc(a5)			; rt_string_concat: string concatenation: new temporary = string d2/d3 (left) + string d0/d1; out d0/d1; too long -> ERROR 15
+	lea	lib_arr(a6),a0
 	move.l	a0,d3
 	movea.l	d3,a0
 	move.l	(a0),d3
@@ -1028,18 +1212,22 @@ line_54:
 	movea.l	d2,a0
 	move.l	(a0),d2
 	add.l	d3,d2
-	jsr	$16b8(a5)			; BLOAD name (d0), address (d2)
+	jsr	$16b8(a5)			; rt_bload: BLOAD name d0/d1, address d2: reads the whole file to the address
 	move.l	$6c(a5),$68(a5)
+
+;------------------------------------------------------------------------------
+; BLOAD lib_dir$+"baslib.rel" into rel%() from word 14 on (after the 28-byte program header).
+;------------------------------------------------------------------------------
 line_55:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	lea	-$7f72(a6),a1
-	jsr	$146c(a5)			; a string variable's value (a1)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	lea	lib_dir_str(a6),a1
+	jsr	$146c(a5)			; rt_string_var_value: value of the string variable a1: copies it into a new temporary (also FIELD strings); out d0 = address, d1 = length
 	move.w	d1,d3
 	move.l	d0,d2
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	10,'baslib.rel',$c9
-	jsr	$13dc(a5)			; the string before (d2) + the string
-	lea	-$7f4a(a6),a0
+	jsr	$13dc(a5)			; rt_string_concat: string concatenation: new temporary = string d2/d3 (left) + string d0/d1; out d0/d1; too long -> ERROR 15
+	lea	rel_arr(a6),a0
 	move.l	a0,d3
 	movea.l	d3,a0
 	move.l	(a0),d3
@@ -1049,260 +1237,310 @@ line_55:
 	movea.l	d2,a0
 	move.l	(a0),d2
 	add.l	d3,d2
-	dc.w	$d4bc,$0000,$001c		; add.l	#$1c,d2
-	jsr	$16b8(a5)			; BLOAD name (d0), address (d2)
+	dc.w	$d4bc,$0000,$001c		; add.l	#$1c,d2, rel%() from word 14 on
+	jsr	$16b8(a5)			; rt_bload: BLOAD name d0/d1, address d2: reads the whole file to the address
 	move.l	$6c(a5),$68(a5)
+
+;------------------------------------------------------------------------------
+; rel%(0..13) = $140: the program header words belong to the core piece $140.
+;------------------------------------------------------------------------------
 line_56:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#0,d0
-	move.l	d0,-$7ff8(a6)
+	move.l	d0,i(a6)
 	moveq	#13,d0
 	move.l	d0,-(sp)
-	move.l	-$7ff8(a6),d0
-	bra.w	c_00bb8
-c_00b96:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	movea.l	-$7f4a(a6),a2
-	move.l	-$7ff8(a6),d0
+	move.l	i(a6),d0
+	bra.w	.l00bb8
+.l00b96:
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	movea.l	rel_arr(a6),a2
+	move.l	i(a6),d0
 	add.l	d0,d0
 	adda.l	d0,a2
 	move.w	#$140,(a2)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7ff8(a6),d0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	i(a6),d0
 	addq.l	#1,d0
-	move.l	d0,-$7ff8(a6)
-c_00bb8:
+	move.l	d0,i(a6)
+.l00bb8:
 	cmp.l	(sp),d0
-	ble.w	c_00b96
+	ble.w	.l00b96
 	addq.l	#4,sp
+
+;------------------------------------------------------------------------------
+; Marks the pieces needed by the main program (its library table).
+;------------------------------------------------------------------------------
 line_57:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	lea	-$7f6c(a6),a1
-	jsr	$146c(a5)			; a string variable's value (a1)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	lea	name_str(a6),a1
+	jsr	$146c(a5)			; rt_string_var_value: value of the string variable a1: copies it into a new temporary (also FIELD strings); out d0 = address, d1 = length
 	move.l	d0,-(sp)
 	move.w	d1,-(sp)
-	jsr	(c_01690-code).l
+	jsr	(read_program_requirements-code).l
 	addq.l	#6,sp
 	move.l	$6c(a5),$68(a5)
+
 line_58:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-c_00be2:
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+
+;------------------------------------------------------------------------------
+; Loop over extra$: takes the next name (up to the comma), trims it and, when not empty,
+; marks the pieces that program needs too.
+;------------------------------------------------------------------------------
+next_extra_program:
 	moveq	#0,d0
 	move.w	-$7f7a(a6),d0
 	tst.l	d0
 	beq.w	line_62
+
 line_59:
 	move.l	$6c(a5),$68(a5)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	lea	-$7f7e(a6),a1
-	jsr	$146c(a5)			; a string variable's value (a1)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	lea	extra_str(a6),a1
+	jsr	$146c(a5)			; rt_string_var_value: value of the string variable a1: copies it into a new temporary (also FIELD strings); out d0 = address, d1 = length
 	move.w	d1,d3
 	move.l	d0,d2
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	1,','
 	moveq	#1,d4
-	jsr	$1554(a5)			; INSTR: the start in d4 (1 when left out), the string in d2 and d3, what is looked for in d0 and d1
-	move.l	d0,-$7fdc(a6)
+	jsr	$1554(a5)			; rt_instr: INSTR: finds d0/d1 in the string d2/d3 from position d4 (1 when left out); out d0 = position or 0
+	move.l	d0,pos(a6)
 	move.l	$6c(a5),$68(a5)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fdc(a6),d1
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	pos(a6),d1
 	subq.l	#1,d1
 	moveq	#1,d0
-	lea	-$7f7e(a6),a2
-	jsr	$17f0(a5)			; MID$(a2's string, d0, d1); LEFT$ when from 1
-	lea	-$7f78(a6),a2
-	jsr	$1450(a5)			; a string variable (a2) = the string
+	lea	extra_str(a6),a2
+	jsr	$17f0(a5)			; rt_mid: MID$(string variable a2, start d0, length d1) (LEFT$ from 1, RIGHT$): out d0/d1 = new temporary string
+	lea	extra_name_str(a6),a2
+	jsr	$1450(a5)			; rt_string_assign: assigns the string d0/d1 to the string variable at a2 (allocates in the string heap with back pointer; GC, ERROR 7 when full)
 	move.l	$6c(a5),$68(a5)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fdc(a6),d0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	pos(a6),d0
 	addq.l	#1,d0
 	moveq	#-1,d1
-	lea	-$7f7e(a6),a2
-	jsr	$17f0(a5)			; MID$(a2's string, d0, d1); LEFT$ when from 1
-	lea	-$7f7e(a6),a2
-	jsr	$1450(a5)			; a string variable (a2) = the string
+	lea	extra_str(a6),a2
+	jsr	$17f0(a5)			; rt_mid: MID$(string variable a2, start d0, length d1) (LEFT$ from 1, RIGHT$): out d0/d1 = new temporary string
+	lea	extra_str(a6),a2
+	jsr	$1450(a5)			; rt_string_assign: assigns the string d0/d1 to the string variable at a2 (allocates in the string heap with back pointer; GC, ERROR 7 when full)
 	move.l	$6c(a5),$68(a5)
+
 line_60:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	lea	-$7f78(a6),a1
-	jsr	$146c(a5)			; a string variable's value (a1)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	lea	extra_name_str(a6),a1
+	jsr	$146c(a5)			; rt_string_var_value: value of the string variable a1: copies it into a new temporary (also FIELD strings); out d0 = address, d1 = length
 	move.l	d0,-(sp)
 	move.w	d1,-(sp)
-	jsr	(c_01c76-code).l
-	lea	-$7f72(a6),a0
+	jsr	(fn_trim-code).l
+	lea	lib_dir_str(a6),a0
 	move.w	(sp)+,-(a0)
 	movea.l	(sp)+,a1
 	move.l	a1,-(a0)
 	move.l	a0,-(a1)
 	move.l	$6c(a5),$68(a5)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#0,d0
-	move.w	-$7f74(a6),d0
+	move.w	extra_name_len(a6),d0
 	move.l	$6c(a5),$68(a5)
 	tst.l	d0
 	beq.w	line_61
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	lea	-$7f78(a6),a1
-	jsr	$146c(a5)			; a string variable's value (a1)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	lea	extra_name_str(a6),a1
+	jsr	$146c(a5)			; rt_string_var_value: value of the string variable a1: copies it into a new temporary (also FIELD strings); out d0 = address, d1 = length
 	move.l	d0,-(sp)
 	move.w	d1,-(sp)
-	jsr	(c_01690-code).l
+	jsr	(read_program_requirements-code).l
 	addq.l	#6,sp
 	move.l	$6c(a5),$68(a5)
+
 line_61:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	bra.w	c_00be2
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	bra.w	next_extra_program
+
+;------------------------------------------------------------------------------
+; The core piece $140 is always needed.
+;------------------------------------------------------------------------------
 line_62:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	move.l	#$140,-(sp)
-	jsr	(c_027f0-code).l
+	jsr	(mark_piece_needed-code).l
 	addq.l	#4,sp
+
+;------------------------------------------------------------------------------
+; Pieces 0..force_pieces (option -nnn) are always linked in.
+;------------------------------------------------------------------------------
 line_63:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#0,d0
-	move.l	d0,-$7fb4(a6)
-	move.l	-$7f94(a6),d0
+	move.l	d0,fsel_result(a6)
+	move.l	force_pieces(a6),d0
 	move.l	d0,-(sp)
-	move.l	-$7fb4(a6),d0
-	bra.w	c_00d0a
-c_00cec:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fb4(a6),-(sp)
-	jsr	(c_027f0-code).l
+	move.l	fsel_result(a6),d0
+	bra.w	.l00d0a
+.l00cec:
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	fsel_result(a6),-(sp)
+	jsr	(mark_piece_needed-code).l
 	addq.l	#4,sp
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fb4(a6),d0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	fsel_result(a6),d0
 	addq.l	#1,d0
-	move.l	d0,-$7fb4(a6)
-c_00d0a:
+	move.l	d0,fsel_result(a6)
+.l00d0a:
 	cmp.l	(sp),d0
-	ble.w	c_00cec
+	ble.w	.l00cec
 	addq.l	#4,sp
+
+;------------------------------------------------------------------------------
+; Options given as " -XYZ": for each of the 3 letters that is "J", piece $141/$142/$143 is needed.
+;------------------------------------------------------------------------------
 line_64:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#0,d0
-	move.w	-$7f5c(a6),d0
+	move.w	options_len(a6),d0
 	move.l	$6c(a5),$68(a5)
 	tst.l	d0
 	beq.w	line_67
+
 line_65:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#1,d0
-	move.l	d0,-$7ff8(a6)
+	move.l	d0,i(a6)
 	moveq	#3,d0
 	move.l	d0,-(sp)
-	move.l	-$7ff8(a6),d0
-	bra.w	c_00daa
-c_00d3e:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	lea	-$7f60(a6),a1
-	jsr	$146c(a5)			; a string variable's value (a1)
-	jsr	$14d8(a5)			; UPPER$
+	move.l	i(a6),d0
+	bra.w	.l00daa
+.l00d3e:
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	lea	options_str(a6),a1
+	jsr	$146c(a5)			; rt_string_var_value: value of the string variable a1: copies it into a new temporary (also FIELD strings); out d0 = address, d1 = length
+	jsr	$14d8(a5)			; rt_upper: UPPER$: converts the string d0/d1 to upper case in place (incl. Atari characters >= $80)
 	move.w	d1,d3
 	move.l	d0,d2
-	move.l	-$7ff8(a6),d0
+	move.l	i(a6),d0
 	subq.w	#1,d0
 	ext.l	d0
-	bmi.s	c_00d64
+	bmi.s	.l00d64
 	add.l	d0,d2
 	sub.w	d0,d3
-	bcc.s	c_00d64
+	bcc.s	.l00d64
 	clr.w	d3
-c_00d64:
+.l00d64:
 	moveq	#1,d0
 	cmp.w	d3,d0
-	bcc.s	c_00d6c
+	bcc.s	.l00d6c
 	move.w	d0,d3
-c_00d6c:
-	jsr	$13ec(a5)			; a string constant, after the call
+.l00d6c:
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	1,'J'
-	jsr	$14c0(a5)			; the string before (d2) against the string (d0): flags as for cmp of (right - left), as for numbers
-	bne.w	c_00d96
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7ff8(a6),d0
+	jsr	$14c0(a5)			; rt_string_compare: compares the string d2/d3 (left) with d0/d1 (right): flags as for cmp of right - left
+	bne.w	.l00d96
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	i(a6),d0
 	dc.w	$d0bc,$0000,$0140		; add.l	#$140,d0
 	move.l	d0,-(sp)
-	jsr	(c_027f0-code).l
+	jsr	(mark_piece_needed-code).l
 	addq.l	#4,sp
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-c_00d96:
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+.l00d96:
 	move.l	$6c(a5),$68(a5)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7ff8(a6),d0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	i(a6),d0
 	addq.l	#1,d0
-	move.l	d0,-$7ff8(a6)
-c_00daa:
+	move.l	d0,i(a6)
+.l00daa:
 	cmp.l	(sp),d0
-	ble.w	c_00d3e
+	ble.w	.l00d3e
 	addq.l	#4,sp
+
 line_66:
 	bra.w	line_73
+
+;------------------------------------------------------------------------------
+; Otherwise the questions are asked: Ctrl-C break allowed (piece $141), character input
+; through OMIKRON.BASIC ($142), character output through OMIKRON.BASIC ($143). HELP explains them.
+;------------------------------------------------------------------------------
 line_67:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#24,d0
 	moveq	#10,d1
-	jsr	$14d0(a5)			; @(row, column) in a PRINT
-	jsr	$13e0(a5)
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$14d0(a5)			; rt_print_at: @(row d0, column d1) in a PRINT: out d0/d1 = temporary string ESC 'Y' row+32 column+32
+	jsr	$13e0(a5)			; rt_print_string: PRINT of the string d0 (address)/d1 (length) on the current output, no separator
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	20,'Hilfe: [HELP]-Taste!',$16
-	jsr	$13e0(a5)
+	jsr	$13e0(a5)			; rt_print_string: PRINT of the string d0 (address)/d1 (length) on the current output, no separator
 	move.l	$6c(a5),$68(a5)
+
 line_68:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#21,d0
 	moveq	#0,d1
-	jsr	$14d0(a5)			; @(row, column) in a PRINT
-	jsr	$13e0(a5)
+	jsr	$14d0(a5)			; rt_print_at: @(row d0, column d1) in a PRINT: out d0/d1 = temporary string ESC 'Y' row+32 column+32
+	jsr	$13e0(a5)			; rt_print_string: PRINT of the string d0 (address)/d1 (length) on the current output, no separator
 	move.l	$6c(a5),$68(a5)
+
 line_69:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	39,'Unterbrechen mit Ctrl-C erlaubt   (J/N)'
 	move.l	d0,-(sp)
 	move.w	d1,-(sp)
-	move.l	#$141,-(sp)
-	jsr	(c_01dc0-code).l
+	move.l	#$141,-(sp)			; piece $141: Ctrl-C break
+	jsr	(ask_option_piece-code).l
 	lea	$a(sp),sp
+
 line_70:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	39,'Zeicheneingabe ',$81,'ber OMIKRON.BASIC (J/N)'
 	move.l	d0,-(sp)
 	move.w	d1,-(sp)
-	move.l	#$142,-(sp)
-	jsr	(c_01dc0-code).l
+	move.l	#$142,-(sp)			; piece $142: character input
+	jsr	(ask_option_piece-code).l
 	lea	$a(sp),sp
+
 line_71:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	39,'Zeichenausgabe ',$81,'ber OMIKRON.BASIC (J/N)'
 	move.l	d0,-(sp)
 	move.w	d1,-(sp)
-	move.l	#$143,-(sp)
-	jsr	(c_01dc0-code).l
+	move.l	#$143,-(sp)			; piece $143: character output
+	jsr	(ask_option_piece-code).l
 	lea	$a(sp),sp
+
 line_72:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+
+;------------------------------------------------------------------------------
+; Without -NOINF, piece $13F is linked in as well.
+;------------------------------------------------------------------------------
 line_73:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	tst.l	-$7fd8(a6)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	tst.l	noinf_flag(a6)
 	bne.w	line_74
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	move.l	#$13f,-(sp)
-	jsr	(c_027f0-code).l
+	jsr	(mark_piece_needed-code).l
 	addq.l	#4,sp
+
+;------------------------------------------------------------------------------
+; lib_text_len = the library's text length (header words 1-2). Computes newpos%(i) for every
+; word: its word index in the linked library (counting only words whose piece rel%(i) and $FFF is needed).
+;------------------------------------------------------------------------------
 line_74:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#16,d0
 	move.l	d0,-(sp)
-	movea.l	-$7f56(a6),a0
+	movea.l	lib_arr(a6),a0
 	move.w	$2(a0),d0
 	ext.l	d0
 	move.l	d0,d1
 	move.l	(sp)+,d0
 	lsl.l	d0,d1
 	move.l	d1,-(sp)
-	movea.l	-$7f56(a6),a0
+	movea.l	lib_arr(a6),a0
 	move.w	$4(a0),d0
 	ext.l	d0
 	move.l	d0,d2
@@ -1311,47 +1549,49 @@ line_74:
 	subq.w	#1,d0
 	and.l	d2,d0
 	or.l	d1,d0
-	move.l	d0,-$7f9c(a6)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	move.l	d0,lib_text_len(a6)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#0,d0
-	move.l	d0,-$7fd4(a6)
+	move.l	d0,new_count(a6)
+
 line_75:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#0,d0
-	move.l	d0,-$7fd0(a6)
-	move.l	-$7f9c(a6),d0
+	move.l	d0,w(a6)
+	move.l	lib_text_len(a6),d0
 	dc.w	$d0bc,$0000,$001c		; add.l	#$1c,d0
 	moveq	#2,d1
 	movem.l	d0-d1,-(sp)
 	move.w	d1,d2
 	ext.l	d2
 	cmp.l	d1,d2
-	bne.s	c_00f58
+	bne.s	.l00f58
 	divs.w	d1,d0
-	bvs.s	c_00f58
+	bvs.s	.l00f58
 	ext.l	d0
 	addq.l	#8,sp
-	bra.s	c_00f60
-c_00f58:
+	bra.s	.l00f60
+.l00f58:
 	movem.l	(sp)+,d0-d1
-	jsr	$143c(a5)
-c_00f60:
+	jsr	$143c(a5)			; rt_long_intdiv: integer division of longs (\): d0 = d0 \ d1, truncated, signed
+.l00f60:
 	move.l	d0,-(sp)
-	move.l	-$7fd0(a6),d0
-	bra.w	c_00fcc
+	move.l	w(a6),d0
+	bra.w	newpos_loop_test
+
 line_76:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fd4(a6),d0
-	movea.l	-$7f46(a6),a2
-	move.l	-$7fd0(a6),d1
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	new_count(a6),d0
+	movea.l	newpos_arr(a6),a2
+	move.l	w(a6),d1
 	add.l	d1,d1
 	adda.l	d1,a2
 	move.w	d0,(a2)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	movea.l	-$7f52(a6),a2
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	movea.l	neededL_arr(a6),a2
 	move.l	a2,-(sp)
-	movea.l	-$7f4a(a6),a2
-	move.l	-$7fd0(a6),d0
+	movea.l	rel_arr(a6),a2
+	move.l	w(a6),d0
 	add.l	d0,d0
 	adda.l	d0,a2
 	movea.l	a2,a0
@@ -1359,7 +1599,7 @@ line_76:
 	move.w	(a0),d0
 	ext.l	d0
 	move.l	d0,d1
-	move.l	#$fff,d0
+	move.l	#$fff,d0			; piece number = rel and $FFF
 	and.l	d1,d0
 	add.l	d0,d0
 	add.l	d0,d0
@@ -1367,53 +1607,64 @@ line_76:
 	move.l	(a2),d0
 	tst.l	d0
 	beq.w	line_77
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	addq.l	#1,-$7fd4(a6)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	addq.l	#1,new_count(a6)
+
 line_77:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fd0(a6),d0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	w(a6),d0
 	addq.l	#1,d0
-	move.l	d0,-$7fd0(a6)
-c_00fcc:
+	move.l	d0,w(a6)
+
+;------------------------------------------------------------------------------
+; FOR test of the newpos%() loop.
+;------------------------------------------------------------------------------
+newpos_loop_test:
 	cmp.l	(sp),d0
 	ble.w	line_76
 	addq.l	#4,sp
+
+;------------------------------------------------------------------------------
+; Compacts lib%() in place: each kept word is moved to newpos%(i); words flagged pc-relative
+; in rel%() (bit 15) get their displacement recalculated from newpos%().
+;------------------------------------------------------------------------------
 line_78:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#0,d0
-	move.l	d0,-$7fd0(a6)
-	move.l	-$7f9c(a6),d0
+	move.l	d0,w(a6)
+	move.l	lib_text_len(a6),d0
 	dc.w	$d0bc,$0000,$001c		; add.l	#$1c,d0
 	moveq	#2,d1
 	movem.l	d0-d1,-(sp)
 	move.w	d1,d2
 	ext.l	d2
 	cmp.l	d1,d2
-	bne.s	c_01000
+	bne.s	.l01000
 	divs.w	d1,d0
-	bvs.s	c_01000
+	bvs.s	.l01000
 	ext.l	d0
 	addq.l	#8,sp
-	bra.s	c_01008
-c_01000:
+	bra.s	.l01008
+.l01000:
 	movem.l	(sp)+,d0-d1
-	jsr	$143c(a5)
-c_01008:
+	jsr	$143c(a5)			; rt_long_intdiv: integer division of longs (\): d0 = d0 \ d1, truncated, signed
+.l01008:
 	move.l	d0,-(sp)
-	move.l	-$7fd0(a6),d0
-	bra.w	c_012f2
+	move.l	w(a6),d0
+	bra.w	relink_loop_test
+
 line_79:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	movea.l	-$7f46(a6),a2
-	move.l	-$7fd0(a6),d0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	movea.l	newpos_arr(a6),a2
+	move.l	w(a6),d0
 	add.l	d0,d0
 	adda.l	d0,a2
 	move.w	(a2),d0
 	ext.l	d0
 	move.l	d0,d1
 	move.l	d1,-(sp)
-	movea.l	-$7f46(a6),a2
-	move.l	-$7fd0(a6),d0
+	movea.l	newpos_arr(a6),a2
+	move.l	w(a6),d0
 	addq.l	#1,d0
 	add.l	d0,d0
 	adda.l	d0,a2
@@ -1422,34 +1673,40 @@ line_79:
 	move.l	(sp)+,d1
 	cmp.l	d1,d0
 	beq.w	line_100
+
 line_80:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	movea.l	-$7f4a(a6),a2
-	move.l	-$7fd0(a6),d0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	movea.l	rel_arr(a6),a2
+	move.l	w(a6),d0
 	add.l	d0,d0
 	adda.l	d0,a2
 	move.w	(a2),d0
 	ext.l	d0
 	tst.l	d0
 	bge.w	line_97
+
+;------------------------------------------------------------------------------
+; pc-relative Bcc/BRA/BSR ($6xxx): an 8-bit displacement is recomputed; 0 means a 16-bit one (B16).
+;------------------------------------------------------------------------------
 line_81:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#12,d1
 	move.l	d1,-(sp)
-	movea.l	-$7f56(a6),a2
-	move.l	-$7fd0(a6),d0
+	movea.l	lib_arr(a6),a2
+	move.l	w(a6),d0
 	add.l	d0,d0
 	adda.l	d0,a2
 	move.w	(a2),d0
 	ext.l	d0
 	move.l	(sp)+,d1
 	lsr.l	d1,d0
-	subq.l	#6,d0
+	subq.l	#6,d0				; $6xxx = Bcc/BRA/BSR
 	bne.w	line_92
+
 line_82:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	movea.l	-$7f56(a6),a2
-	move.l	-$7fd0(a6),d0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	movea.l	lib_arr(a6),a2
+	move.l	w(a6),d0
 	add.l	d0,d0
 	adda.l	d0,a2
 	move.w	(a2),d0
@@ -1458,26 +1715,32 @@ line_82:
 	moveq	#0,d0
 	subq.b	#1,d0
 	and.l	d1,d0
-	move.l	d0,-$7fc4(a6)
+	move.l	d0,result(a6)
+
 line_83:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	tst.l	-$7fc4(a6)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	tst.l	result(a6)
 	bne.w	line_84
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	jmp	(B16-code).l
+
 line_84:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#127,d0
-	cmp.l	-$7fc4(a6),d0
+	cmp.l	result(a6),d0
 	bge.w	line_85
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	subi.l	#$100,-$7fc4(a6)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	subi.l	#$100,result(a6)
+
+;------------------------------------------------------------------------------
+; New displacement = (newpos(target) - newpos(i+1)) * 2.
+;------------------------------------------------------------------------------
 line_85:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#1,d1
 	move.l	d1,-(sp)
-	movea.l	-$7f46(a6),a2
-	move.l	-$7fd0(a6),d0
+	movea.l	newpos_arr(a6),a2
+	move.l	w(a6),d0
 	addq.l	#1,d0
 	add.l	d0,d0
 	adda.l	d0,a2
@@ -1485,25 +1748,25 @@ line_85:
 	ext.l	d0
 	move.l	d0,d1
 	move.l	d1,-(sp)
-	movea.l	-$7f46(a6),a2
-	move.l	-$7fc4(a6),d0
+	movea.l	newpos_arr(a6),a2
+	move.l	result(a6),d0
 	moveq	#2,d1
 	movem.l	d0-d1,-(sp)
 	move.w	d1,d2
 	ext.l	d2
 	cmp.l	d1,d2
-	bne.s	c_0110e
+	bne.s	.l0110e
 	divs.w	d1,d0
-	bvs.s	c_0110e
+	bvs.s	.l0110e
 	ext.l	d0
 	addq.l	#8,sp
-	bra.s	c_01116
-c_0110e:
+	bra.s	.l01116
+.l0110e:
 	movem.l	(sp)+,d0-d1
-	jsr	$143c(a5)
-c_01116:
+	jsr	$143c(a5)			; rt_long_intdiv: integer division of longs (\): d0 = d0 \ d1, truncated, signed
+.l01116:
 	move.l	d0,d1
-	move.l	-$7fd0(a6),d0
+	move.l	w(a6),d0
 	addq.l	#1,d0
 	add.l	d1,d0
 	add.l	d0,d0
@@ -1514,17 +1777,22 @@ c_01116:
 	sub.l	d1,d0
 	move.l	(sp)+,d1
 	lsl.l	d1,d0
-	move.l	d0,-$7fa8(a6)
+	move.l	d0,new_disp(a6)
+
 line_86:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	tst.l	-$7fa8(a6)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	tst.l	new_disp(a6)
 	bne.w	line_89
+
+;------------------------------------------------------------------------------
+; New displacement 0 (branch to the next instruction): replaced by NOP ($4E71).
+;------------------------------------------------------------------------------
 line_87:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	movea.l	-$7f56(a6),a2
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	movea.l	lib_arr(a6),a2
 	move.l	a2,-(sp)
-	movea.l	-$7f46(a6),a2
-	move.l	-$7fd0(a6),d0
+	movea.l	newpos_arr(a6),a2
+	move.l	w(a6),d0
 	add.l	d0,d0
 	adda.l	d0,a2
 	movea.l	a2,a0
@@ -1533,13 +1801,18 @@ line_87:
 	ext.l	d0
 	add.l	d0,d0
 	adda.l	d0,a2
-	move.w	#$4e71,(a2)
+	move.w	#$4e71,(a2)			; $4E71 = NOP
+
 line_88:
 	bra.w	line_91
+
+;------------------------------------------------------------------------------
+; Writes the instruction word with the new 8-bit displacement.
+;------------------------------------------------------------------------------
 line_89:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	movea.l	-$7f56(a6),a2
-	move.l	-$7fd0(a6),d0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	movea.l	lib_arr(a6),a2
+	move.l	w(a6),d0
 	add.l	d0,d0
 	adda.l	d0,a2
 	move.w	(a2),d0
@@ -1547,16 +1820,16 @@ line_89:
 	moveq	#-1,d1
 	addq.b	#1,d1
 	and.l	d0,d1
-	move.l	-$7fa8(a6),d2
+	move.l	new_disp(a6),d2
 	moveq	#0,d0
 	subq.b	#1,d0
 	and.l	d2,d0
 	or.l	d1,d0
-	movea.l	-$7f56(a6),a2
+	movea.l	lib_arr(a6),a2
 	move.l	d0,-(sp)
 	move.l	a2,-(sp)
-	movea.l	-$7f46(a6),a2
-	move.l	-$7fd0(a6),d0
+	movea.l	newpos_arr(a6),a2
+	move.l	w(a6),d0
 	add.l	d0,d0
 	adda.l	d0,a2
 	movea.l	a2,a0
@@ -1568,26 +1841,33 @@ line_89:
 	add.l	d1,d1
 	adda.l	d1,a2
 	move.w	d0,(a2)
+
 line_90:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+
 line_91:
 	bra.w	line_96
-line_92:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
 
+line_92:
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+
+;------------------------------------------------------------------------------
+; Other pc-relative instruction / 16-bit Bcc: the opcode is copied and the displacement word
+; that follows is recomputed: (newpos(i + disp\2) - newpos(i)) * 2.
+;------------------------------------------------------------------------------
 B16:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	movea.l	-$7f56(a6),a2
-	move.l	-$7fd0(a6),d0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	movea.l	lib_arr(a6),a2
+	move.l	w(a6),d0
 	add.l	d0,d0
 	adda.l	d0,a2
 	move.w	(a2),d0
 	ext.l	d0
-	movea.l	-$7f56(a6),a2
+	movea.l	lib_arr(a6),a2
 	move.l	d0,-(sp)
 	move.l	a2,-(sp)
-	movea.l	-$7f46(a6),a2
-	move.l	-$7fd0(a6),d0
+	movea.l	newpos_arr(a6),a2
+	move.l	w(a6),d0
 	add.l	d0,d0
 	adda.l	d0,a2
 	movea.l	a2,a0
@@ -1599,46 +1879,47 @@ B16:
 	add.l	d1,d1
 	adda.l	d1,a2
 	move.w	d0,(a2)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	addq.l	#1,-$7fd0(a6)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	addq.l	#1,w(a6)
+
 line_94:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	movea.l	-$7f56(a6),a2
-	move.l	-$7fd0(a6),d0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	movea.l	lib_arr(a6),a2
+	move.l	w(a6),d0
 	add.l	d0,d0
 	adda.l	d0,a2
 	move.w	(a2),d0
 	ext.l	d0
-	move.l	d0,-$7fc4(a6)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	move.l	d0,result(a6)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#1,d1
 	move.l	d1,-(sp)
-	movea.l	-$7f46(a6),a2
-	move.l	-$7fd0(a6),d0
+	movea.l	newpos_arr(a6),a2
+	move.l	w(a6),d0
 	add.l	d0,d0
 	adda.l	d0,a2
 	move.w	(a2),d0
 	ext.l	d0
 	move.l	d0,d1
 	move.l	d1,-(sp)
-	movea.l	-$7f46(a6),a2
-	move.l	-$7fc4(a6),d0
+	movea.l	newpos_arr(a6),a2
+	move.l	result(a6),d0
 	moveq	#2,d1
 	movem.l	d0-d1,-(sp)
 	move.w	d1,d2
 	ext.l	d2
 	cmp.l	d1,d2
-	bne.s	c_01258
+	bne.s	.l01258
 	divs.w	d1,d0
-	bvs.s	c_01258
+	bvs.s	.l01258
 	ext.l	d0
 	addq.l	#8,sp
-	bra.s	c_01260
-c_01258:
+	bra.s	.l01260
+.l01258:
 	movem.l	(sp)+,d0-d1
-	jsr	$143c(a5)
-c_01260:
-	add.l	-$7fd0(a6),d0
+	jsr	$143c(a5)			; rt_long_intdiv: integer division of longs (\): d0 = d0 \ d1, truncated, signed
+.l01260:
+	add.l	w(a6),d0
 	add.l	d0,d0
 	adda.l	d0,a2
 	move.w	(a2),d0
@@ -1647,11 +1928,11 @@ c_01260:
 	sub.l	d1,d0
 	move.l	(sp)+,d1
 	lsl.l	d1,d0
-	movea.l	-$7f56(a6),a2
+	movea.l	lib_arr(a6),a2
 	move.l	d0,-(sp)
 	move.l	a2,-(sp)
-	movea.l	-$7f46(a6),a2
-	move.l	-$7fd0(a6),d0
+	movea.l	newpos_arr(a6),a2
+	move.l	w(a6),d0
 	add.l	d0,d0
 	adda.l	d0,a2
 	movea.l	a2,a0
@@ -1663,23 +1944,29 @@ c_01260:
 	add.l	d1,d1
 	adda.l	d1,a2
 	move.w	d0,(a2)
+
 line_95:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+
 line_96:
 	bra.w	line_99
+
+;------------------------------------------------------------------------------
+; Ordinary word: copied to its new position.
+;------------------------------------------------------------------------------
 line_97:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	movea.l	-$7f56(a6),a2
-	move.l	-$7fd0(a6),d0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	movea.l	lib_arr(a6),a2
+	move.l	w(a6),d0
 	add.l	d0,d0
 	adda.l	d0,a2
 	move.w	(a2),d0
 	ext.l	d0
-	movea.l	-$7f56(a6),a2
+	movea.l	lib_arr(a6),a2
 	move.l	d0,-(sp)
 	move.l	a2,-(sp)
-	movea.l	-$7f46(a6),a2
-	move.l	-$7fd0(a6),d0
+	movea.l	newpos_arr(a6),a2
+	move.l	w(a6),d0
 	add.l	d0,d0
 	adda.l	d0,a2
 	movea.l	a2,a0
@@ -1691,35 +1978,52 @@ line_97:
 	add.l	d1,d1
 	adda.l	d1,a2
 	move.w	d0,(a2)
+
 line_98:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+
 line_99:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+
 line_100:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fd0(a6),d0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	w(a6),d0
 	addq.l	#1,d0
-	move.l	d0,-$7fd0(a6)
-c_012f2:
+	move.l	d0,w(a6)
+
+;------------------------------------------------------------------------------
+; FOR test of the relink loop.
+;------------------------------------------------------------------------------
+relink_loop_test:
 	cmp.l	(sp),d0
 	ble.w	line_79
 	addq.l	#4,sp
+
+;------------------------------------------------------------------------------
+; length = new word count * 2 (header included).
+;------------------------------------------------------------------------------
 line_101:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fd4(a6),d0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	new_count(a6),d0
 	add.l	d0,d0
-	move.l	d0,-$7fbc(a6)
+	move.l	d0,length(a6)
+
+;------------------------------------------------------------------------------
+; When a word among 14..16 was dropped (newpos%(17) = 16), $9C0 words ($1380 bytes) starting
+; at word lib%(17)\2+17 are cut out of the linked library (seems to remove a table the dropped piece needed).
+;------------------------------------------------------------------------------
 line_102:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	movea.l	-$7f46(a6),a0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	movea.l	newpos_arr(a6),a0
 	move.w	$22(a0),d0
 	ext.l	d0
 	moveq	#16,d1
 	sub.l	d1,d0
 	bne.w	line_106
+
 line_103:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	movea.l	-$7f56(a6),a0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	movea.l	lib_arr(a6),a0
 	move.w	$22(a0),d0
 	ext.l	d0
 	moveq	#2,d1
@@ -1727,119 +2031,141 @@ line_103:
 	move.w	d1,d2
 	ext.l	d2
 	cmp.l	d1,d2
-	bne.s	c_01344
+	bne.s	.l01344
 	divs.w	d1,d0
-	bvs.s	c_01344
+	bvs.s	.l01344
 	ext.l	d0
 	addq.l	#8,sp
-	bra.s	c_0134c
-c_01344:
+	bra.s	.l0134c
+.l01344:
 	movem.l	(sp)+,d0-d1
-	jsr	$143c(a5)
-c_0134c:
+	jsr	$143c(a5)			; rt_long_intdiv: integer division of longs (\): d0 = d0 \ d1, truncated, signed
+.l0134c:
 	dc.w	$d0bc,$0000,$0011		; add.l	#$11,d0
-	move.l	d0,-$7fe8(a6)
+	move.l	d0,cut_start(a6)
+
 line_104:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fe8(a6),d0
-	move.l	d0,-$7ff8(a6)
-	move.l	-$7fd4(a6),d0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	cut_start(a6),d0
+	move.l	d0,i(a6)
+	move.l	new_count(a6),d0
 	dc.w	$90bc,$0000,$09c0		; sub.l	#$9c0,d0
 	subq.l	#1,d0
 	move.l	d0,-(sp)
-	move.l	-$7ff8(a6),d0
-	bra.w	c_013ae
-c_01378:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	movea.l	-$7f56(a6),a2
-	move.l	-$7ff8(a6),d0
+	move.l	i(a6),d0
+	bra.w	.l013ae
+.l01378:
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	movea.l	lib_arr(a6),a2
+	move.l	i(a6),d0
 	dc.w	$d0bc,$0000,$09c0		; add.l	#$9c0,d0
 	add.l	d0,d0
 	adda.l	d0,a2
 	move.w	(a2),d0
 	ext.l	d0
-	movea.l	-$7f56(a6),a2
-	move.l	-$7ff8(a6),d1
+	movea.l	lib_arr(a6),a2
+	move.l	i(a6),d1
 	add.l	d1,d1
 	adda.l	d1,a2
 	move.w	d0,(a2)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7ff8(a6),d0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	i(a6),d0
 	addq.l	#1,d0
-	move.l	d0,-$7ff8(a6)
-c_013ae:
+	move.l	d0,i(a6)
+.l013ae:
 	cmp.l	(sp),d0
-	ble.w	c_01378
+	ble.w	.l01378
 	addq.l	#4,sp
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	subi.l	#$1380,-$7fbc(a6)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	subi.l	#$1380,length(a6)
+
 line_105:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+
+;------------------------------------------------------------------------------
+; Writes the new text length (length - 28) into the header (words 1-2).
+;------------------------------------------------------------------------------
 line_106:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fbc(a6),d0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	length(a6),d0
 	dc.w	$90bc,$0000,$001c		; sub.l	#$1c,d0
 	swap	d0
 	ext.l	d0
-	movea.l	-$7f56(a6),a0
+	movea.l	lib_arr(a6),a0
 	move.w	d0,$2(a0)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fbc(a6),d0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	length(a6),d0
 	dc.w	$90bc,$0000,$001c		; sub.l	#$1c,d0
 	ext.l	d0
-	movea.l	-$7f56(a6),a0
+	movea.l	lib_arr(a6),a0
 	move.w	d0,$4(a0)
+
+;------------------------------------------------------------------------------
+; Opens the program (name.prg) and creates name.tmp.
+;------------------------------------------------------------------------------
 line_107:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fc0(a6),-(sp)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	prg_handle(a6),-(sp)
 	move.l	#$0,-(sp)
-	move.l	-$7fb0(a6),-(sp)
-	jsr	(c_024f2-code).l
+	move.l	prg_name_mem(a6),-(sp)
+	jsr	(fopen_file-code).l
 	addq.l	#8,sp
-	move.l	(sp)+,-$7fc0(a6)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fa0(a6),-(sp)
-	move.l	-$7fa4(a6),-(sp)
-	jsr	(c_02482-code).l
+	move.l	(sp)+,prg_handle(a6)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	tmp_handle(a6),-(sp)
+	move.l	tmp_name_mem(a6),-(sp)
+	jsr	(fcreate_file-code).l
 	addq.l	#4,sp
-	move.l	(sp)+,-$7fa0(a6)
+	move.l	(sp)+,tmp_handle(a6)
+
+;------------------------------------------------------------------------------
+; Reads the program's 28-byte header and skips its text segment (Fseek relative).
+;------------------------------------------------------------------------------
 line_108:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fac(a6),-(sp)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	buffer(a6),-(sp)
 	move.l	#$1c,-(sp)
-	move.l	-$7fc0(a6),-(sp)
-	jsr	(c_025ee-code).l
+	move.l	prg_handle(a6),-(sp)
+	jsr	(fread_file-code).l
 	lea	$c(sp),sp
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	move.l	#$1,-(sp)
-	move.l	-$7fac(a6),d0
+	move.l	buffer(a6),d0
 	addq.l	#2,d0
 	movea.l	d0,a0
 	move.l	(a0),d0
 	move.l	d0,-(sp)
-	move.l	-$7fc0(a6),-(sp)
-	jsr	(c_0256c-code).l
+	move.l	prg_handle(a6),-(sp)
+	jsr	(fseek_file-code).l
 	lea	$c(sp),sp
+
+;------------------------------------------------------------------------------
+; Copies the program's data length (header bytes 6..9) into the library header.
+;------------------------------------------------------------------------------
 line_109:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fac(a6),d0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	buffer(a6),d0
 	addq.l	#6,d0
 	movea.l	d0,a0
 	move.w	(a0),d0
 	ext.l	d0
-	movea.l	-$7f56(a6),a0
+	movea.l	lib_arr(a6),a0
 	move.w	d0,$6(a0)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fac(a6),d0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	buffer(a6),d0
 	addq.l	#8,d0
 	movea.l	d0,a0
 	move.w	(a0),d0
 	ext.l	d0
-	movea.l	-$7f56(a6),a0
+	movea.l	lib_arr(a6),a0
 	move.w	d0,$8(a0)
+
+;------------------------------------------------------------------------------
+; Writes header + linked library (length bytes from lib%(0)) to name.tmp.
+;------------------------------------------------------------------------------
 line_110:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	lea	-$7f56(a6),a0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	lea	lib_arr(a6),a0
 	move.l	a0,d1
 	movea.l	d1,a0
 	move.l	(a0),d1
@@ -1850,160 +2176,199 @@ line_110:
 	move.l	(a0),d0
 	add.l	d1,d0
 	move.l	d0,-(sp)
-	move.l	-$7fbc(a6),-(sp)
-	move.l	-$7fa0(a6),-(sp)
-	jsr	(c_0267c-code).l
+	move.l	length(a6),-(sp)
+	move.l	tmp_handle(a6),-(sp)
+	jsr	(fwrite_file-code).l
 	addq.l	#4,sp
-	move.l	(sp)+,-$7fbc(a6)
+	move.l	(sp)+,length(a6)
 	addq.l	#4,sp
+
 line_111:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+
+;------------------------------------------------------------------------------
+; Copies the rest of the program (data, relocation...) in 60000-byte blocks;
+; a short write closes the files and raises ERROR 61.
+;------------------------------------------------------------------------------
 line_112:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	#$ea60,-$7fbc(a6)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fac(a6),-(sp)
-	move.l	-$7fbc(a6),-(sp)
-	move.l	-$7fc0(a6),-(sp)
-	jsr	(c_025ee-code).l
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	#$ea60,length(a6)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	buffer(a6),-(sp)
+	move.l	length(a6),-(sp)
+	move.l	prg_handle(a6),-(sp)
+	jsr	(fread_file-code).l
 	addq.l	#4,sp
-	move.l	(sp)+,-$7fbc(a6)
+	move.l	(sp)+,length(a6)
 	addq.l	#4,sp
+
 line_113:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fbc(a6),-$7fb8(a6)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fac(a6),-(sp)
-	move.l	-$7fb8(a6),-(sp)
-	move.l	-$7fa0(a6),-(sp)
-	jsr	(c_0267c-code).l
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	length(a6),written(a6)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	buffer(a6),-(sp)
+	move.l	written(a6),-(sp)
+	move.l	tmp_handle(a6),-(sp)
+	jsr	(fwrite_file-code).l
 	addq.l	#4,sp
-	move.l	(sp)+,-$7fb8(a6)
+	move.l	(sp)+,written(a6)
 	addq.l	#4,sp
+
 line_114:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fbc(a6),d0
-	cmp.l	-$7fb8(a6),d0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	length(a6),d0
+	cmp.l	written(a6),d0
 	beq.w	line_115
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	jsr	(c_027bc-code).l
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	moveq	#61,d0
-	jsr	$1468(a5)			; ERROR n (in d0); STOP is error $21
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	jsr	(close_all_files-code).l
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	moveq	#61,d0				; bytes written <> bytes read
+	jsr	$1468(a5)			; rt_error: ERROR n (d0; STOP is error $21): maps TOS errors, sets ERR/ERL/ERR$, resets output; jumps to the ON ERROR target or prints the message and ends
+
 line_115:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	tst.l	-$7fbc(a6)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	tst.l	length(a6)
 	bne.w	line_112
+
+;------------------------------------------------------------------------------
+; Closes both files.
+;------------------------------------------------------------------------------
 line_116:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fc0(a6),-(sp)
-	jsr	(c_02702-code).l
-	move.l	(sp)+,-$7fc0(a6)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fa0(a6),-(sp)
-	jsr	(c_02702-code).l
-	move.l	(sp)+,-$7fa0(a6)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	prg_handle(a6),-(sp)
+	jsr	(fclose_file-code).l
+	move.l	(sp)+,prg_handle(a6)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	tmp_handle(a6),-(sp)
+	jsr	(fclose_file-code).l
+	move.l	(sp)+,tmp_handle(a6)
+
+;------------------------------------------------------------------------------
+; Fdelete name.prg; on -36 (access denied) closes handles 6..32 and tries again.
+;------------------------------------------------------------------------------
 line_117:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fb0(a6),d0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	prg_name_mem(a6),d0
 	ext.l	d0
 	move.w	d0,-(sp)
-	move.l	-$7fb0(a6),d0
+	move.l	prg_name_mem(a6),d0
 	swap	d0
 	ext.l	d0
 	move.w	d0,-(sp)
-	moveq	#65,d0
+	moveq	#65,d0				; GEMDOS 65 Fdelete
 	move.w	d0,-(sp)
-	jsr	$1690(a5)
+	jsr	$1690(a5)			; rt_gemdos: GEMDOS call (trap #1) with the parameters on the caller's stack; events disabled meanwhile; out d0 with flags set
 	addq.l	#6,sp
-	move.l	d0,-$7fc4(a6)
+	move.l	d0,result(a6)
+
 line_118:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	moveq	#-36,d0
-	cmp.l	-$7fc4(a6),d0
-	bne.w	c_01618
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	moveq	#-36,d0				; -36 = access denied
+	cmp.l	result(a6),d0
+	bne.w	check_delete_result
+
 line_119:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#6,d0
-	move.l	d0,-$7ff8(a6)
+	move.l	d0,i(a6)
 	moveq	#32,d0
 	move.l	d0,-(sp)
-	move.l	-$7ff8(a6),d0
-	bra.w	c_015e8
-c_015c6:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7ff8(a6),d0
+	move.l	i(a6),d0
+	bra.w	.l015e8
+.l015c6:
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	i(a6),d0
 	move.w	d0,-(sp)
-	moveq	#62,d0
+	moveq	#62,d0				; GEMDOS 62 Fclose
 	move.w	d0,-(sp)
-	jsr	$1690(a5)
+	jsr	$1690(a5)			; rt_gemdos: GEMDOS call (trap #1) with the parameters on the caller's stack; events disabled meanwhile; out d0 with flags set
 	addq.l	#4,sp
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7ff8(a6),d0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	i(a6),d0
 	addq.l	#1,d0
-	move.l	d0,-$7ff8(a6)
-c_015e8:
+	move.l	d0,i(a6)
+.l015e8:
 	cmp.l	(sp),d0
-	ble.w	c_015c6
+	ble.w	.l015c6
 	addq.l	#4,sp
+
 line_120:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fb0(a6),d0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	prg_name_mem(a6),d0
 	ext.l	d0
 	move.w	d0,-(sp)
-	move.l	-$7fb0(a6),d0
+	move.l	prg_name_mem(a6),d0
 	swap	d0
 	ext.l	d0
 	move.w	d0,-(sp)
 	moveq	#65,d0
 	move.w	d0,-(sp)
-	jsr	$1690(a5)
+	jsr	$1690(a5)			; rt_gemdos: GEMDOS call (trap #1) with the parameters on the caller's stack; events disabled meanwhile; out d0 with flags set
 	addq.l	#6,sp
-	move.l	d0,-$7fc4(a6)
+	move.l	d0,result(a6)
+
 line_121:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-c_01618:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fc4(a6),-(sp)
-	jsr	(c_0242a-code).l
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+
+;------------------------------------------------------------------------------
+; Checks the Fdelete result (check_tos_error).
+;------------------------------------------------------------------------------
+check_delete_result:
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	result(a6),-(sp)
+	jsr	(check_tos_error-code).l
 	addq.l	#4,sp
+
+;------------------------------------------------------------------------------
+; NAME name.tmp AS name.prg, END.
+;------------------------------------------------------------------------------
 line_122:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	lea	-$7f6c(a6),a1
-	jsr	$146c(a5)			; a string variable's value (a1)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	lea	name_str(a6),a1
+	jsr	$146c(a5)			; rt_string_var_value: value of the string variable a1: copies it into a new temporary (also FIELD strings); out d0 = address, d1 = length
 	move.w	d1,d3
 	move.l	d0,d2
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	4,'.tmp',$c9
-	jsr	$13dc(a5)			; the string before (d2) + the string
+	jsr	$13dc(a5)			; rt_string_concat: string concatenation: new temporary = string d2/d3 (left) + string d0/d1; out d0/d1; too long -> ERROR 15
 	move.w	d1,d3
 	move.l	d0,d2
 	movem.l	d2-d3,-(sp)
-	lea	-$7f6c(a6),a1
-	jsr	$146c(a5)			; a string variable's value (a1)
+	lea	name_str(a6),a1
+	jsr	$146c(a5)			; rt_string_var_value: value of the string variable a1: copies it into a new temporary (also FIELD strings); out d0 = address, d1 = length
 	move.w	d1,d3
 	move.l	d0,d2
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	4,'.prg',$c9
-	jsr	$13dc(a5)			; the string before (d2) + the string
+	jsr	$13dc(a5)			; rt_string_concat: string concatenation: new temporary = string d2/d3 (left) + string d0/d1; out d0/d1; too long -> ERROR 15
 	movem.l	(sp)+,d2-d3
-	jsr	$17b4(a5)			; NAME old$ AS new$: old$ in d2 and d3, new$ in d0 and d1
+	jsr	$17b4(a5)			; rt_name_as: NAME old$ (d2/d3) AS new$ (d0/d1): Frename; bad names -> ERROR 5, failure -> TOS error
 	move.l	$6c(a5),$68(a5)
+
 line_123:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	jsr	$1390(a5)			; END
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	jsr	$1390(a5)			; rt_end: END: restores the system (events, vectors, screen, VDI/AES), closes files and exits the program
+
 line_124:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-c_01682:
-	lea	-$7f60(a6),a0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+
+read_program_requirements_restore:
+	lea	options_str(a6),a0
 	move.w	(sp)+,-(a0)
 	movea.l	(sp)+,a2
 	move.l	a2,-(a0)
 	move.l	a0,-(a2)
 	rts
-c_01690:
+
+;------------------------------------------------------------------------------
+; PROCEDURE read_program_requirements(prog$): adds ".PRG" when there is no extension, opens the
+; program, skips header+text, reads $30 bytes, skips the data parts they give and reads the
+; 40-byte library table at its end: a bitmap of pieces 0..$13F; every set bit -> mark_piece_needed.
+; Prints "<name>: Library-Tabelle fehlt." and ENDs when the table is not 40 bytes.
+;------------------------------------------------------------------------------
+read_program_requirements:
 	lea	$4(sp),a1
-	lea	-$7f66(a6),a2
+	lea	s_str(a6),a2
 	movea.l	(a2)+,a0
 	move.l	a0,-(sp)
 	move.l	sp,-(a0)
@@ -2011,229 +2376,240 @@ c_01690:
 	subq.l	#6,a2
 	move.w	(a1)+,d1
 	move.l	(a1)+,d0
-	jsr	$1450(a5)			; a string variable (a2) = the string
-	pea	c_01682(pc)
+	jsr	$1450(a5)			; rt_string_assign: assigns the string d0/d1 to the string variable at a2 (allocates in the string heap with back pointer; GC, ERROR 7 when full)
+	pea	read_program_requirements_restore(pc)
 	move.l	$6c(a5),$68(a5)
+
 line_125:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	lea	-$7f66(a6),a1
-	jsr	$146c(a5)			; a string variable's value (a1)
-	jsr	$14e0(a5)			; MIRROR$
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	lea	s_str(a6),a1
+	jsr	$146c(a5)			; rt_string_var_value: value of the string variable a1: copies it into a new temporary (also FIELD strings); out d0 = address, d1 = length
+	jsr	$14e0(a5)			; rt_mirror: MIRROR$: new temporary = the string d0/d1 reversed
 	move.w	d1,d3
 	move.l	d0,d2
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	1,'\'
-	jsr	$13dc(a5)			; the string before (d2) + the string
+	jsr	$13dc(a5)			; rt_string_concat: string concatenation: new temporary = string d2/d3 (left) + string d0/d1; out d0/d1; too long -> ERROR 15
 	move.w	d1,d3
 	move.l	d0,d2
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	1,'\'
 	moveq	#1,d4
-	jsr	$1554(a5)			; INSTR: the start in d4 (1 when left out), the string in d2 and d3, what is looked for in d0 and d1
+	jsr	$1554(a5)			; rt_instr: INSTR: finds d0/d1 in the string d2/d3 from position d4 (1 when left out); out d0 = position or 0
 	move.l	d0,d1
 	move.l	d1,-(sp)
-	lea	-$7f66(a6),a1
-	jsr	$146c(a5)			; a string variable's value (a1)
-	jsr	$14e0(a5)			; MIRROR$
+	lea	s_str(a6),a1
+	jsr	$146c(a5)			; rt_string_var_value: value of the string variable a1: copies it into a new temporary (also FIELD strings); out d0 = address, d1 = length
+	jsr	$14e0(a5)			; rt_mirror: MIRROR$: new temporary = the string d0/d1 reversed
 	move.w	d1,d3
 	move.l	d0,d2
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	1,':'
-	jsr	$13dc(a5)			; the string before (d2) + the string
+	jsr	$13dc(a5)			; rt_string_concat: string concatenation: new temporary = string d2/d3 (left) + string d0/d1; out d0/d1; too long -> ERROR 15
 	move.w	d1,d3
 	move.l	d0,d2
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	1,':'
 	moveq	#1,d4
-	jsr	$1554(a5)			; INSTR: the start in d4 (1 when left out), the string in d2 and d3, what is looked for in d0 and d1
+	jsr	$1554(a5)			; rt_instr: INSTR: finds d0/d1 in the string d2/d3 from position d4 (1 when left out); out d0 = position or 0
 	move.l	(sp)+,d1
 	cmp.l	d1,d0
-	ble.s	c_01718
+	ble.s	.l01718
 	move.l	d1,d0
-c_01718:
-	move.l	d0,-$7fdc(a6)
+.l01718:
+	move.l	d0,pos(a6)
 	move.l	$6c(a5),$68(a5)
+
 line_126:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#0,d4
-	move.w	-$7f62(a6),d4
-	sub.l	-$7fdc(a6),d4
+	move.w	s_len(a6),d4
+	sub.l	pos(a6),d4
 	addq.l	#2,d4
-	lea	-$7f66(a6),a1
-	jsr	$146c(a5)			; a string variable's value (a1)
+	lea	s_str(a6),a1
+	jsr	$146c(a5)			; rt_string_var_value: value of the string variable a1: copies it into a new temporary (also FIELD strings); out d0 = address, d1 = length
 	move.w	d1,d3
 	move.l	d0,d2
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	1,'.'
-	jsr	$1554(a5)			; INSTR: the start in d4 (1 when left out), the string in d2 and d3, what is looked for in d0 and d1
+	jsr	$1554(a5)			; rt_instr: INSTR: finds d0/d1 in the string d2/d3 from position d4 (1 when left out); out d0 = position or 0
 	tst.l	d0
 	bne.w	line_127
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	lea	-$7f66(a6),a1
-	jsr	$146c(a5)			; a string variable's value (a1)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	lea	s_str(a6),a1
+	jsr	$146c(a5)			; rt_string_var_value: value of the string variable a1: copies it into a new temporary (also FIELD strings); out d0 = address, d1 = length
 	move.w	d1,d3
 	move.l	d0,d2
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	4,'.PRG',$c9
-	jsr	$13dc(a5)			; the string before (d2) + the string
-	lea	-$7f66(a6),a2
-	jsr	$1450(a5)			; a string variable (a2) = the string
+	jsr	$13dc(a5)			; rt_string_concat: string concatenation: new temporary = string d2/d3 (left) + string d0/d1; out d0/d1; too long -> ERROR 15
+	lea	s_str(a6),a2
+	jsr	$1450(a5)			; rt_string_assign: assigns the string d0/d1 to the string variable at a2 (allocates in the string heap with back pointer; GC, ERROR 7 when full)
 	move.l	$6c(a5),$68(a5)
+
 line_127:
 	move.l	$6c(a5),$68(a5)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#1,d0
-	move.l	d0,-$7ff8(a6)
+	move.l	d0,i(a6)
 	moveq	#0,d0
-	move.w	-$7f62(a6),d0
+	move.w	s_len(a6),d0
 	move.l	d0,-(sp)
-	move.l	-$7ff8(a6),d0
-	bra.w	c_017cc
-c_0179a:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7ff8(a6),d0
-	add.l	-$7fac(a6),d0
+	move.l	i(a6),d0
+	bra.w	.l017cc
+.l0179a:
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	i(a6),d0
+	add.l	buffer(a6),d0
 	subq.l	#1,d0
 	movea.l	d0,a0
-	lea	-$7f66(a6),a2
-	move.l	-$7ff8(a6),d0
-	jsr	$13b4(a5)			; ASC(a2's string) (from d0, 1)
+	lea	s_str(a6),a2
+	move.l	i(a6),d0
+	jsr	$13b4(a5)			; rt_asc: ASC/MID$ byte of the string variable a2 at position d0 (1-based): d0 = character code, 0 past the end; handles FIELD strings
 	move.b	d0,(a0)
 	move.l	$6c(a5),$68(a5)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7ff8(a6),d0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	i(a6),d0
 	addq.l	#1,d0
-	move.l	d0,-$7ff8(a6)
-c_017cc:
+	move.l	d0,i(a6)
+.l017cc:
 	cmp.l	(sp),d0
-	ble.w	c_0179a
+	ble.w	.l0179a
 	addq.l	#4,sp
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7ff8(a6),d0
-	add.l	-$7fac(a6),d0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	i(a6),d0
+	add.l	buffer(a6),d0
 	subq.l	#1,d0
 	movea.l	d0,a0
 	moveq	#0,d0
 	move.b	d0,(a0)
+
 line_128:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fc0(a6),-(sp)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	prg_handle(a6),-(sp)
 	move.l	#$0,-(sp)
-	move.l	-$7fac(a6),-(sp)
-	jsr	(c_024f2-code).l
+	move.l	buffer(a6),-(sp)
+	jsr	(fopen_file-code).l
 	addq.l	#8,sp
-	move.l	(sp)+,-$7fc0(a6)
+	move.l	(sp)+,prg_handle(a6)
+
 line_129:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fac(a6),-(sp)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	buffer(a6),-(sp)
 	move.l	#$1c,-(sp)
-	move.l	-$7fc0(a6),-(sp)
-	jsr	(c_025ee-code).l
+	move.l	prg_handle(a6),-(sp)
+	jsr	(fread_file-code).l
 	lea	$c(sp),sp
+
 line_130:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	move.l	#$1,-(sp)
-	move.l	-$7fac(a6),d0
+	move.l	buffer(a6),d0
 	addq.l	#2,d0
 	movea.l	d0,a0
 	move.l	(a0),d0
 	move.l	d0,-(sp)
-	move.l	-$7fc0(a6),-(sp)
-	jsr	(c_0256c-code).l
+	move.l	prg_handle(a6),-(sp)
+	jsr	(fseek_file-code).l
 	lea	$c(sp),sp
+
 line_131:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fac(a6),-(sp)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	buffer(a6),-(sp)
 	move.l	#$30,-(sp)
-	move.l	-$7fc0(a6),-(sp)
-	jsr	(c_025ee-code).l
+	move.l	prg_handle(a6),-(sp)
+	jsr	(fread_file-code).l
 	lea	$c(sp),sp
+
 line_132:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	move.l	#$1,-(sp)
-	move.l	-$7fac(a6),d1
+	move.l	buffer(a6),d1
 	dc.w	$d2bc,$0000,$000c		; add.l	#$c,d1
 	movea.l	d1,a0
 	move.l	(a0),d1
-	move.l	-$7fac(a6),d2
+	move.l	buffer(a6),d2
 	addq.l	#8,d2
 	movea.l	d2,a0
 	move.l	(a0),d2
-	move.l	-$7fac(a6),d3
+	move.l	buffer(a6),d3
 	addq.l	#4,d3
 	movea.l	d3,a0
 	move.l	(a0),d3
-	move.l	-$7fac(a6),d0
+	move.l	buffer(a6),d0
 	movea.l	d0,a0
 	move.l	(a0),d0
 	add.l	d3,d0
 	add.l	d2,d0
 	add.l	d1,d0
 	move.l	d0,-(sp)
-	move.l	-$7fc0(a6),-(sp)
-	jsr	(c_0256c-code).l
+	move.l	prg_handle(a6),-(sp)
+	jsr	(fseek_file-code).l
 	lea	$c(sp),sp
+
 line_133:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fac(a6),d0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	buffer(a6),d0
 	dc.w	$d0bc,$0000,$0024		; add.l	#$24,d0
 	movea.l	d0,a0
 	move.l	(a0),d0
-	move.l	d0,-$7fbc(a6)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fac(a6),-(sp)
-	move.l	-$7fbc(a6),-(sp)
-	move.l	-$7fc0(a6),-(sp)
-	jsr	(c_025ee-code).l
+	move.l	d0,length(a6)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	buffer(a6),-(sp)
+	move.l	length(a6),-(sp)
+	move.l	prg_handle(a6),-(sp)
+	jsr	(fread_file-code).l
 	addq.l	#4,sp
-	move.l	(sp)+,-$7fbc(a6)
+	move.l	(sp)+,length(a6)
 	addq.l	#4,sp
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fc0(a6),-(sp)
-	jsr	(c_02702-code).l
-	move.l	(sp)+,-$7fc0(a6)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	prg_handle(a6),-(sp)
+	jsr	(fclose_file-code).l
+	move.l	(sp)+,prg_handle(a6)
+
 line_134:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	moveq	#40,d0
-	cmp.l	-$7fbc(a6),d0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	moveq	#40,d0				; the table must be 40 bytes (320 piece bits)
+	cmp.l	length(a6),d0
 	beq.w	line_135
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	5,$07,$1b,'l? '
-	jsr	$13e0(a5)
-	lea	-$7f66(a6),a1
-	jsr	$146c(a5)			; a string variable's value (a1)
-	jsr	$13e0(a5)
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$13e0(a5)			; rt_print_string: PRINT of the string d0 (address)/d1 (length) on the current output, no separator
+	lea	s_str(a6),a1
+	jsr	$146c(a5)			; rt_string_var_value: value of the string variable a1: copies it into a new temporary (also FIELD strings); out d0 = address, d1 = length
+	jsr	$13e0(a5)			; rt_print_string: PRINT of the string d0 (address)/d1 (length) on the current output, no separator
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	24,': Library-Tabelle fehlt.',$00
-	jsr	$13e8(a5)
+	jsr	$13e8(a5)			; rt_print_string_newline: PRINT of the string d0/d1 followed by a new line (CR LF)
 	move.l	$6c(a5),$68(a5)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#1,d0
-	jsr	$1540(a5)			; INPUT$(n,channel): the channel chosen before it (jsr $1460(a5))
-	lea	-$7f90(a6),a2
-	jsr	$1450(a5)			; a string variable (a2) = the string
+	jsr	$1540(a5)			; rt_input_chars: INPUT$(n[,channel]): reads d0 characters from the input channel (chosen with rt_input_channel); out d0/d1 = temporary string
+	lea	a_str(a6),a2
+	jsr	$1450(a5)			; rt_string_assign: assigns the string d0/d1 to the string variable at a2 (allocates in the string heap with back pointer; GC, ERROR 7 when full)
 	move.l	$6c(a5),$68(a5)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	jsr	$1390(a5)			; END
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	jsr	$1390(a5)			; rt_end: END: restores the system (events, vectors, screen, VDI/AES), closes files and exits the program
+
 line_135:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#0,d0
-	move.l	d0,-$7fb4(a6)
+	move.l	d0,fsel_result(a6)
 	move.l	#$13f,d0
 	move.l	d0,-(sp)
-	move.l	-$7fb4(a6),d0
-	bra.w	c_019ce
-c_01980:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	move.l	fsel_result(a6),d0
+	bra.w	.l019ce
+.l01980:
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#3,d1
-	move.l	-$7fb4(a6),d0
+	move.l	fsel_result(a6),d0
 	lsr.l	d1,d0
-	add.l	-$7fac(a6),d0
+	add.l	buffer(a6),d0
 	movea.l	d0,a0
 	moveq	#0,d0
 	move.b	(a0),d0
-	move.l	-$7fb4(a6),d2
+	move.l	fsel_result(a6),d2
 	moveq	#7,d1
 	and.l	d2,d1
 	btst	d1,d0
@@ -2241,254 +2617,283 @@ c_01980:
 	ext.w	d0
 	ext.l	d0
 	tst.l	d0
-	beq.w	c_019c0
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fb4(a6),-(sp)
-	jsr	(c_027f0-code).l
+	beq.w	.l019c0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	fsel_result(a6),-(sp)
+	jsr	(mark_piece_needed-code).l
 	addq.l	#4,sp
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-c_019c0:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fb4(a6),d0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+.l019c0:
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	fsel_result(a6),d0
 	addq.l	#1,d0
-	move.l	d0,-$7fb4(a6)
-c_019ce:
+	move.l	d0,fsel_result(a6)
+.l019ce:
 	cmp.l	(sp),d0
-	ble.w	c_01980
+	ble.w	.l01980
 	addq.l	#4,sp
+
 line_136:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	rts
+
 line_137:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+
+;------------------------------------------------------------------------------
+; GOSUB: option " -nnn" at the end of name$: force_pieces = VAL(nnn) when not 0,
+; the option is removed from name$ and name$ trimmed.
+;------------------------------------------------------------------------------
 line_138:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#5,d1
-	lea	-$7f6c(a6),a2
+	lea	name_str(a6),a2
 	move.w	$4(a2),d0
 	sub.w	d1,d0
-	bcc.s	c_019f4
+	bcc.s	.l019f4
 	moveq	#0,d0
-c_019f4:
+.l019f4:
 	addq.w	#1,d0
-	jsr	$17f0(a5)			; MID$(a2's string, d0, d1); LEFT$ when from 1
+	jsr	$17f0(a5)			; rt_mid: MID$(string variable a2, start d0, length d1) (LEFT$ from 1, RIGHT$): out d0/d1 = new temporary string
 	move.w	d1,d3
 	move.l	d0,d2
 	moveq	#2,d0
 	cmp.w	d3,d0
-	bcc.s	c_01a06
+	bcc.s	.l01a06
 	move.w	d0,d3
-c_01a06:
-	jsr	$13ec(a5)			; a string constant, after the call
+.l01a06:
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	2,' -',$cb
-	jsr	$14c0(a5)			; the string before (d2) against the string (d0): flags as for cmp of (right - left), as for numbers
+	jsr	$14c0(a5)			; rt_string_compare: compares the string d2/d3 (left) with d0/d1 (right): flags as for cmp of right - left
 	bne.w	line_142
+
 line_139:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#3,d1
-	lea	-$7f6c(a6),a2
+	lea	name_str(a6),a2
 	move.w	$4(a2),d0
 	sub.w	d1,d0
-	bcc.s	c_01a2a
+	bcc.s	.l01a2a
 	moveq	#0,d0
-c_01a2a:
+.l01a2a:
 	addq.w	#1,d0
-	jsr	$17f0(a5)			; MID$(a2's string, d0, d1); LEFT$ when from 1
-	jsr	$154c(a5)			; VAL
-	jsr	$1394(a5)			; double to long
-	move.l	d0,-$8000(a6)
+	jsr	$17f0(a5)			; rt_mid: MID$(string variable a2, start d0, length d1) (LEFT$ from 1, RIGHT$): out d0/d1 = new temporary string
+	jsr	$154c(a5)			; rt_val: VAL of the string d0/d1: out d0/d1/d4 = double
+	jsr	$1394(a5)			; rt_double_to_long: double d0/d1/d4 to long d0 (rounded); overflow -> ERROR 6
+	move.l	d0,ptr(a6)
 	move.l	$6c(a5),$68(a5)
+
 line_140:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$8000(a6),d0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	ptr(a6),d0
 	tst.l	d0
 	beq.w	line_141
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$8000(a6),-$7f94(a6)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	ptr(a6),force_pieces(a6)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#0,d1
-	move.w	-$7f68(a6),d1
+	move.w	name_len(a6),d1
 	subq.l	#4,d1
 	moveq	#1,d0
-	lea	-$7f6c(a6),a2
-	jsr	$17f0(a5)			; MID$(a2's string, d0, d1); LEFT$ when from 1
-	lea	-$7f6c(a6),a2
-	jsr	$1450(a5)			; a string variable (a2) = the string
+	lea	name_str(a6),a2
+	jsr	$17f0(a5)			; rt_mid: MID$(string variable a2, start d0, length d1) (LEFT$ from 1, RIGHT$): out d0/d1 = new temporary string
+	lea	name_str(a6),a2
+	jsr	$1450(a5)			; rt_string_assign: assigns the string d0/d1 to the string variable at a2 (allocates in the string heap with back pointer; GC, ERROR 7 when full)
 	move.l	$6c(a5),$68(a5)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	lea	-$7f6c(a6),a1
-	jsr	$146c(a5)			; a string variable's value (a1)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	lea	name_str(a6),a1
+	jsr	$146c(a5)			; rt_string_var_value: value of the string variable a1: copies it into a new temporary (also FIELD strings); out d0 = address, d1 = length
 	move.l	d0,-(sp)
 	move.w	d1,-(sp)
-	jsr	(c_01c76-code).l
-	lea	-$7f66(a6),a0
+	jsr	(fn_trim-code).l
+	lea	s_str(a6),a0
 	move.w	(sp)+,-(a0)
 	movea.l	(sp)+,a1
 	move.l	a1,-(a0)
 	move.l	a0,-(a1)
 	move.l	$6c(a5),$68(a5)
+
 line_141:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+
 line_142:
 	move.l	$6c(a5),$68(a5)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	rts
+
 line_143:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+
+;------------------------------------------------------------------------------
+; GOSUB: option " -XYZ" at the end of name$ with X, Y, Z each one of jJnN:
+; options$ = "XYZ" (answers to the 3 questions), the option is removed and name$ trimmed.
+;------------------------------------------------------------------------------
 line_144:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#5,d1
-	lea	-$7f6c(a6),a2
+	lea	name_str(a6),a2
 	move.w	$4(a2),d0
 	sub.w	d1,d0
-	bcc.s	c_01ace
+	bcc.s	.l01ace
 	moveq	#0,d0
-c_01ace:
+.l01ace:
 	addq.w	#1,d0
-	jsr	$17f0(a5)			; MID$(a2's string, d0, d1); LEFT$ when from 1
+	jsr	$17f0(a5)			; rt_mid: MID$(string variable a2, start d0, length d1) (LEFT$ from 1, RIGHT$): out d0/d1 = new temporary string
 	move.w	d1,d3
 	move.l	d0,d2
 	moveq	#2,d0
 	cmp.w	d3,d0
-	bcc.s	c_01ae0
+	bcc.s	.l01ae0
 	move.w	d0,d3
-c_01ae0:
-	jsr	$13ec(a5)			; a string constant, after the call
+.l01ae0:
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	2,' -',$cb
-	jsr	$14c0(a5)			; the string before (d2) against the string (d0): flags as for cmp of (right - left), as for numbers
+	jsr	$14c0(a5)			; rt_string_compare: compares the string d2/d3 (left) with d0/d1 (right): flags as for cmp of right - left
 	bne.w	line_151
+
 line_145:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	4,'jJnN',$ef
 	move.w	d1,d3
 	move.l	d0,d2
 	moveq	#3,d1
-	lea	-$7f6c(a6),a2
+	lea	name_str(a6),a2
 	move.w	$4(a2),d0
 	sub.w	d1,d0
-	bcc.s	c_01b12
+	bcc.s	.l01b12
 	moveq	#0,d0
-c_01b12:
+.l01b12:
 	addq.w	#1,d0
-	jsr	$17f0(a5)			; MID$(a2's string, d0, d1); LEFT$ when from 1
+	jsr	$17f0(a5)			; rt_mid: MID$(string variable a2, start d0, length d1) (LEFT$ from 1, RIGHT$): out d0/d1 = new temporary string
 	moveq	#1,d4
 	cmp.w	d1,d4
-	bcc.s	c_01b20
+	bcc.s	.l01b20
 	move.w	d4,d1
-c_01b20:
+.l01b20:
 	moveq	#1,d4
-	jsr	$1554(a5)			; INSTR: the start in d4 (1 when left out), the string in d2 and d3, what is looked for in d0 and d1
+	jsr	$1554(a5)			; rt_instr: INSTR: finds d0/d1 in the string d2/d3 from position d4 (1 when left out); out d0 = position or 0
 	tst.l	d0
 	bne.w	line_146
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	jmp	(NIX-code).l
+
 line_146:
 	move.l	$6c(a5),$68(a5)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	4,'jJnN',$ef
 	move.w	d1,d3
 	move.l	d0,d2
 	moveq	#2,d1
-	lea	-$7f6c(a6),a2
+	lea	name_str(a6),a2
 	move.w	$4(a2),d0
 	sub.w	d1,d0
-	bcc.s	c_01b5e
+	bcc.s	.l01b5e
 	moveq	#0,d0
-c_01b5e:
+.l01b5e:
 	addq.w	#1,d0
-	jsr	$17f0(a5)			; MID$(a2's string, d0, d1); LEFT$ when from 1
+	jsr	$17f0(a5)			; rt_mid: MID$(string variable a2, start d0, length d1) (LEFT$ from 1, RIGHT$): out d0/d1 = new temporary string
 	moveq	#1,d4
 	cmp.w	d1,d4
-	bcc.s	c_01b6c
+	bcc.s	.l01b6c
 	move.w	d4,d1
-c_01b6c:
+.l01b6c:
 	moveq	#1,d4
-	jsr	$1554(a5)			; INSTR: the start in d4 (1 when left out), the string in d2 and d3, what is looked for in d0 and d1
+	jsr	$1554(a5)			; rt_instr: INSTR: finds d0/d1 in the string d2/d3 from position d4 (1 when left out); out d0 = position or 0
 	tst.l	d0
 	bne.w	line_147
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	jmp	(NIX-code).l
+
 line_147:
 	move.l	$6c(a5),$68(a5)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	4,'jJnN',$ef
 	move.w	d1,d3
 	move.l	d0,d2
 	moveq	#1,d1
-	lea	-$7f6c(a6),a2
+	lea	name_str(a6),a2
 	move.w	$4(a2),d0
 	sub.w	d1,d0
-	bcc.s	c_01baa
+	bcc.s	.l01baa
 	moveq	#0,d0
-c_01baa:
+.l01baa:
 	addq.w	#1,d0
-	jsr	$17f0(a5)			; MID$(a2's string, d0, d1); LEFT$ when from 1
+	jsr	$17f0(a5)			; rt_mid: MID$(string variable a2, start d0, length d1) (LEFT$ from 1, RIGHT$): out d0/d1 = new temporary string
 	moveq	#1,d4
 	cmp.w	d1,d4
-	bcc.s	c_01bb8
+	bcc.s	.l01bb8
 	move.w	d4,d1
-c_01bb8:
+.l01bb8:
 	moveq	#1,d4
-	jsr	$1554(a5)			; INSTR: the start in d4 (1 when left out), the string in d2 and d3, what is looked for in d0 and d1
+	jsr	$1554(a5)			; rt_instr: INSTR: finds d0/d1 in the string d2/d3 from position d4 (1 when left out); out d0 = position or 0
 	tst.l	d0
 	bne.w	line_148
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	jmp	(NIX-code).l
+
 line_148:
 	move.l	$6c(a5),$68(a5)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#3,d1
-	lea	-$7f6c(a6),a2
+	lea	name_str(a6),a2
 	move.w	$4(a2),d0
 	sub.w	d1,d0
-	bcc.s	c_01be8
+	bcc.s	.l01be8
 	moveq	#0,d0
-c_01be8:
+.l01be8:
 	addq.w	#1,d0
-	jsr	$17f0(a5)			; MID$(a2's string, d0, d1); LEFT$ when from 1
-	lea	-$7f60(a6),a2
-	jsr	$1450(a5)			; a string variable (a2) = the string
+	jsr	$17f0(a5)			; rt_mid: MID$(string variable a2, start d0, length d1) (LEFT$ from 1, RIGHT$): out d0/d1 = new temporary string
+	lea	options_str(a6),a2
+	jsr	$1450(a5)			; rt_string_assign: assigns the string d0/d1 to the string variable at a2 (allocates in the string heap with back pointer; GC, ERROR 7 when full)
 	move.l	$6c(a5),$68(a5)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#0,d1
-	move.w	-$7f68(a6),d1
+	move.w	name_len(a6),d1
 	subq.l	#4,d1
 	moveq	#1,d0
-	lea	-$7f6c(a6),a2
-	jsr	$17f0(a5)			; MID$(a2's string, d0, d1); LEFT$ when from 1
-	lea	-$7f6c(a6),a2
-	jsr	$1450(a5)			; a string variable (a2) = the string
+	lea	name_str(a6),a2
+	jsr	$17f0(a5)			; rt_mid: MID$(string variable a2, start d0, length d1) (LEFT$ from 1, RIGHT$): out d0/d1 = new temporary string
+	lea	name_str(a6),a2
+	jsr	$1450(a5)			; rt_string_assign: assigns the string d0/d1 to the string variable at a2 (allocates in the string heap with back pointer; GC, ERROR 7 when full)
 	move.l	$6c(a5),$68(a5)
+
 line_149:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	lea	-$7f6c(a6),a1
-	jsr	$146c(a5)			; a string variable's value (a1)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	lea	name_str(a6),a1
+	jsr	$146c(a5)			; rt_string_var_value: value of the string variable a1: copies it into a new temporary (also FIELD strings); out d0 = address, d1 = length
 	move.l	d0,-(sp)
 	move.w	d1,-(sp)
-	jsr	(c_01c76-code).l
-	lea	-$7f66(a6),a0
+	jsr	(fn_trim-code).l
+	lea	s_str(a6),a0
 	move.w	(sp)+,-(a0)
 	movea.l	(sp)+,a1
 	move.l	a1,-(a0)
 	move.l	a0,-(a1)
 	move.l	$6c(a5),$68(a5)
+
 line_150:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+
 line_151:
 	move.l	$6c(a5),$68(a5)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 
+;------------------------------------------------------------------------------
+; Return point of the option parser (RETURN) when the -XYZ option is not valid.
+;------------------------------------------------------------------------------
 NIX:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	rts
+
 line_153:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-c_01c60:
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+
+fn_trim_restore:
 	lea	$10(sp),a1
-	lea	-$7f66(a6),a0
+	lea	s_str(a6),a0
 	move.l	(a0)+,-(a1)
 	move.w	(a0)+,-(a1)
 	move.w	(sp)+,-(a0)
@@ -2496,51 +2901,56 @@ c_01c60:
 	move.l	a2,-(a0)
 	move.l	a0,-(a2)
 	rts
-c_01c76:
+
+;------------------------------------------------------------------------------
+; FUNCTION fn_trim$(s$): s$ without trailing and leading spaces and tabs.
+;------------------------------------------------------------------------------
+fn_trim:
 	lea	$4(sp),a1
-	lea	-$7f66(a6),a2
+	lea	s_str(a6),a2
 	movea.l	(a2),a0
 	move.l	a0,-(sp)
 	move.l	sp,-(a0)
 	move.w	$4(a2),-(sp)
 	move.w	(a1)+,d1
 	move.l	(a1)+,d0
-	jsr	$1450(a5)			; a string variable (a2) = the string
-	pea	c_01c60(pc)
+	jsr	$1450(a5)			; rt_string_assign: assigns the string d0/d1 to the string variable at a2 (allocates in the string heap with back pointer; GC, ERROR 7 when full)
+	pea	fn_trim_restore(pc)
 	move.l	$6c(a5),$68(a5)
+
 line_154:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-c_01c9e:
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+.l01c9e:
 	moveq	#1,d1
-	lea	-$7f66(a6),a2
+	lea	s_str(a6),a2
 	move.w	$4(a2),d0
 	sub.w	d1,d0
-	bcc.s	c_01cae
+	bcc.s	.l01cae
 	moveq	#0,d0
-c_01cae:
+.l01cae:
 	addq.w	#1,d0
-	jsr	$17f0(a5)			; MID$(a2's string, d0, d1); LEFT$ when from 1
+	jsr	$17f0(a5)			; rt_mid: MID$(string variable a2, start d0, length d1) (LEFT$ from 1, RIGHT$): out d0/d1 = new temporary string
 	move.w	d1,d3
 	move.l	d0,d2
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	1,' '
-	jsr	$14c0(a5)			; the string before (d2) against the string (d0): flags as for cmp of (right - left), as for numbers
+	jsr	$14c0(a5)			; rt_string_compare: compares the string d2/d3 (left) with d0/d1 (right): flags as for cmp of right - left
 	seq	d1
 	move.l	d1,-(sp)
 	moveq	#1,d1
-	lea	-$7f66(a6),a2
+	lea	s_str(a6),a2
 	move.w	$4(a2),d0
 	sub.w	d1,d0
-	bcc.s	c_01cd6
+	bcc.s	.l01cd6
 	moveq	#0,d0
-c_01cd6:
+.l01cd6:
 	addq.w	#1,d0
-	jsr	$17f0(a5)			; MID$(a2's string, d0, d1); LEFT$ when from 1
+	jsr	$17f0(a5)			; rt_mid: MID$(string variable a2, start d0, length d1) (LEFT$ from 1, RIGHT$): out d0/d1 = new temporary string
 	move.w	d1,d3
 	move.l	d0,d2
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	1,$09
-	jsr	$14c0(a5)			; the string before (d2) against the string (d0): flags as for cmp of (right - left), as for numbers
+	jsr	$14c0(a5)			; rt_string_compare: compares the string d2/d3 (left) with d0/d1 (right): flags as for cmp of right - left
 	seq	d0
 	move.l	(sp)+,d1
 	or.w	d1,d0
@@ -2549,41 +2959,42 @@ c_01cd6:
 	tst.l	d0
 	beq.w	line_155
 	move.l	$6c(a5),$68(a5)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#0,d1
-	move.w	-$7f62(a6),d1
+	move.w	s_len(a6),d1
 	subq.l	#1,d1
 	moveq	#1,d0
-	lea	-$7f66(a6),a2
-	jsr	$17f0(a5)			; MID$(a2's string, d0, d1); LEFT$ when from 1
-	lea	-$7f66(a6),a2
-	jsr	$1450(a5)			; a string variable (a2) = the string
+	lea	s_str(a6),a2
+	jsr	$17f0(a5)			; rt_mid: MID$(string variable a2, start d0, length d1) (LEFT$ from 1, RIGHT$): out d0/d1 = new temporary string
+	lea	s_str(a6),a2
+	jsr	$1450(a5)			; rt_string_assign: assigns the string d0/d1 to the string variable at a2 (allocates in the string heap with back pointer; GC, ERROR 7 when full)
 	move.l	$6c(a5),$68(a5)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	bra.w	c_01c9e
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	bra.w	.l01c9e
+
 line_155:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-c_01d30:
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+.l01d30:
 	moveq	#1,d1
 	moveq	#1,d0
-	lea	-$7f66(a6),a2
-	jsr	$17f0(a5)			; MID$(a2's string, d0, d1); LEFT$ when from 1
+	lea	s_str(a6),a2
+	jsr	$17f0(a5)			; rt_mid: MID$(string variable a2, start d0, length d1) (LEFT$ from 1, RIGHT$): out d0/d1 = new temporary string
 	move.w	d1,d3
 	move.l	d0,d2
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	1,' '
-	jsr	$14c0(a5)			; the string before (d2) against the string (d0): flags as for cmp of (right - left), as for numbers
+	jsr	$14c0(a5)			; rt_string_compare: compares the string d2/d3 (left) with d0/d1 (right): flags as for cmp of right - left
 	seq	d1
 	move.l	d1,-(sp)
 	moveq	#1,d1
 	moveq	#1,d0
-	lea	-$7f66(a6),a2
-	jsr	$17f0(a5)			; MID$(a2's string, d0, d1); LEFT$ when from 1
+	lea	s_str(a6),a2
+	jsr	$17f0(a5)			; rt_mid: MID$(string variable a2, start d0, length d1) (LEFT$ from 1, RIGHT$): out d0/d1 = new temporary string
 	move.w	d1,d3
 	move.l	d0,d2
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	1,$09
-	jsr	$14c0(a5)			; the string before (d2) against the string (d0): flags as for cmp of (right - left), as for numbers
+	jsr	$14c0(a5)			; rt_string_compare: compares the string d2/d3 (left) with d0/d1 (right): flags as for cmp of right - left
 	seq	d0
 	move.l	(sp)+,d1
 	or.w	d1,d0
@@ -2592,35 +3003,44 @@ c_01d30:
 	tst.l	d0
 	beq.w	line_156
 	move.l	$6c(a5),$68(a5)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#2,d0
 	moveq	#-1,d1
-	lea	-$7f66(a6),a2
-	jsr	$17f0(a5)			; MID$(a2's string, d0, d1); LEFT$ when from 1
-	lea	-$7f66(a6),a2
-	jsr	$1450(a5)			; a string variable (a2) = the string
+	lea	s_str(a6),a2
+	jsr	$17f0(a5)			; rt_mid: MID$(string variable a2, start d0, length d1) (LEFT$ from 1, RIGHT$): out d0/d1 = new temporary string
+	lea	s_str(a6),a2
+	jsr	$1450(a5)			; rt_string_assign: assigns the string d0/d1 to the string variable at a2 (allocates in the string heap with back pointer; GC, ERROR 7 when full)
 	move.l	$6c(a5),$68(a5)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	bra.w	c_01d30
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	bra.w	.l01d30
+
 line_156:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	rts
+
 line_157:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-c_01dae:
-	lea	-$7f60(a6),a0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+
+ask_option_piece_restore:
+	lea	options_str(a6),a0
 	move.w	(sp)+,-(a0)
 	movea.l	(sp)+,a2
 	move.l	a2,-(a0)
 	move.l	a0,-(a2)
-	move.l	(sp)+,-$7ff4(a6)
+	move.l	(sp)+,piece(a6)
 	rts
-c_01dc0:
+
+;------------------------------------------------------------------------------
+; PROCEDURE ask_option_piece(piece, prompt$): when the piece is not yet needed, prints prompt$ at
+; TAB(10) and reads J/N with INPUT USING. HELP (scan code $62) shows HELP1/2/3 for piece $141/$142/$143
+; over a saved screen; "J" marks the piece needed.
+;------------------------------------------------------------------------------
+ask_option_piece:
 	lea	$4(sp),a1
-	lea	-$7ff4(a6),a0
+	lea	piece(a6),a0
 	move.l	(a0)+,-(sp)
 	move.l	(a1)+,-(a0)
-	lea	-$7f66(a6),a2
+	lea	s_str(a6),a2
 	movea.l	(a2)+,a0
 	move.l	a0,-(sp)
 	move.l	sp,-(a0)
@@ -2628,109 +3048,116 @@ c_01dc0:
 	subq.l	#6,a2
 	move.w	(a1)+,d1
 	move.l	(a1)+,d0
-	jsr	$1450(a5)			; a string variable (a2) = the string
-	pea	c_01dae(pc)
+	jsr	$1450(a5)			; rt_string_assign: assigns the string d0/d1 to the string variable at a2 (allocates in the string heap with back pointer; GC, ERROR 7 when full)
+	pea	ask_option_piece_restore(pc)
 	move.l	$6c(a5),$68(a5)
+
 line_158:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	movea.l	-$7f52(a6),a2
-	move.l	-$7ff4(a6),d0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	movea.l	neededL_arr(a6),a2
+	move.l	piece(a6),d0
 	add.l	d0,d0
 	add.l	d0,d0
 	adda.l	d0,a2
 	move.l	(a2),d0
 	tst.l	d0
 	bne.w	line_166
-line_159:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
 
+line_159:
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+
+;------------------------------------------------------------------------------
+; Retry point of ask_option_piece: prints the prompt and waits for J, N or HELP.
+;------------------------------------------------------------------------------
 SELECT:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#0,d1
-	lea	-$7f90(a6),a2
-	jsr	$1450(a5)			; a string variable (a2) = the string
+	lea	a_str(a6),a2
+	jsr	$1450(a5)			; rt_string_assign: assigns the string d0/d1 to the string variable at a2 (allocates in the string heap with back pointer; GC, ERROR 7 when full)
 	move.l	$6c(a5),$68(a5)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#10,d0
-	jsr	$1560(a5)			; TAB (n); in a PRINT
-	lea	-$7f66(a6),a1
-	jsr	$146c(a5)			; a string variable's value (a1)
-	jsr	$13e0(a5)
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$1560(a5)			; rt_tab: TAB(n) in a PRINT: moves to / outputs spaces up to column d0 of the current output
+	lea	s_str(a6),a1
+	jsr	$146c(a5)			; rt_string_var_value: value of the string variable a1: copies it into a new temporary (also FIELD strings); out d0 = address, d1 = length
+	jsr	$13e0(a5)			; rt_print_string: PRINT of the string d0 (address)/d1 (length) on the current output, no separator
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	2,$1b,'e',$16
-	jsr	$13e0(a5)
+	jsr	$13e0(a5)			; rt_print_string: PRINT of the string d0 (address)/d1 (length) on the current output, no separator
 	move.l	$6c(a5),$68(a5)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#63,d0
-	jsr	$141c(a5)
+	jsr	$141c(a5)			; rt_print_char: PRINT of the single character d0 on the current output
 	moveq	#32,d0
-	jsr	$141c(a5)
-	lea	-$7f90(a6),a2
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$141c(a5)			; rt_print_char: PRINT of the single character d0 on the current output
+	lea	a_str(a6),a2
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	7,'U+J+Nsb'
 	moveq	#1,d2
 	moveq	#95,d3
 	moveq	#0,d4
-	jsr	$149c(a5)			; INPUT USING
-	move.l	d0,-$7f98(a6)
+	jsr	$149c(a5)			; rt_input_using: INPUT USING: edits the string variable a2 with mask d0/d1, max length d2, cursor/start d3/d4; out d0 = exit code, d4 = cursor
+	move.l	d0,input_key(a6)
 	move.l	$6c(a5),$68(a5)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	2,$1b,'f',$16
-	jsr	$13e0(a5)
+	jsr	$13e0(a5)			; rt_print_string: PRINT of the string d0 (address)/d1 (length) on the current output, no separator
+
 line_161:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#16,d0
-	move.l	-$7f98(a6),d1
+	move.l	input_key(a6),d1
 	lsr.l	d0,d1
 	moveq	#0,d0
 	subq.b	#1,d0
 	and.l	d1,d0
-	moveq	#98,d1
+	moveq	#98,d1				; scan code $62 = HELP
 	sub.l	d1,d0
 	bne.w	line_162
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	jsr	(c_01f92-code).l
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7ff4(a6),d5
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	jsr	(save_screen-code).l
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	piece(a6),d5
 	dc.w	$9abc,$0000,$0140		; sub.l	#$140,d5
 	subq.l	#1,d5
-	bne.s	c_01ec8
+	bne.s	.l01ec8
 	jsr	(HELP1-code).l
-	bra.s	c_01ed2
-c_01ec8:
+	bra.s	.l01ed2
+.l01ec8:
 	subq.l	#1,d5
-	bne.s	c_01ed4
+	bne.s	.l01ed4
 	jsr	(HELP2-code).l
-c_01ed2:
-	bra.s	c_01ede
-c_01ed4:
+.l01ed2:
+	bra.s	.l01ede
+.l01ed4:
 	subq.l	#1,d5
-	bne.s	c_01ede
+	bne.s	.l01ede
 	jsr	(HELP3-code).l
-c_01ede:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	jsr	(c_01ff4-code).l
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+.l01ede:
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	jsr	(wait_key_restore_screen-code).l
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	jmp	(SELECT-code).l
+
 line_162:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	lea	-$7f90(a6),a1
-	jsr	$146c(a5)			; a string variable's value (a1)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	lea	a_str(a6),a1
+	jsr	$146c(a5)			; rt_string_var_value: value of the string variable a1: copies it into a new temporary (also FIELD strings); out d0 = address, d1 = length
 	move.w	d1,d3
 	move.l	d0,d2
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	1,'J'
-	jsr	$14c0(a5)			; the string before (d2) against the string (d0): flags as for cmp of (right - left), as for numbers
+	jsr	$14c0(a5)			; rt_string_compare: compares the string d2/d3 (left) with d0/d1 (right): flags as for cmp of right - left
 	sne	d1
 	move.l	d1,-(sp)
-	lea	-$7f90(a6),a1
-	jsr	$146c(a5)			; a string variable's value (a1)
+	lea	a_str(a6),a1
+	jsr	$146c(a5)			; rt_string_var_value: value of the string variable a1: copies it into a new temporary (also FIELD strings); out d0 = address, d1 = length
 	move.w	d1,d3
 	move.l	d0,d2
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	1,'N'
-	jsr	$14c0(a5)			; the string before (d2) against the string (d0): flags as for cmp of (right - left), as for numbers
+	jsr	$14c0(a5)			; rt_string_compare: compares the string d2/d3 (left) with d0/d1 (right): flags as for cmp of right - left
 	sne	d0
 	move.l	(sp)+,d1
 	and.w	d1,d0
@@ -2739,36 +3166,46 @@ line_162:
 	move.l	$6c(a5),$68(a5)
 	tst.l	d0
 	beq.w	line_163
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	jmp	(SELECT-code).l
+
 line_163:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	lea	-$7f90(a6),a1
-	jsr	$146c(a5)			; a string variable's value (a1)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	lea	a_str(a6),a1
+	jsr	$146c(a5)			; rt_string_var_value: value of the string variable a1: copies it into a new temporary (also FIELD strings); out d0 = address, d1 = length
 	move.w	d1,d3
 	move.l	d0,d2
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	1,'J'
-	jsr	$14c0(a5)			; the string before (d2) against the string (d0): flags as for cmp of (right - left), as for numbers
+	jsr	$14c0(a5)			; rt_string_compare: compares the string d2/d3 (left) with d0/d1 (right): flags as for cmp of right - left
 	bne.w	line_164
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7ff4(a6),-(sp)
-	jsr	(c_027f0-code).l
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	piece(a6),-(sp)
+	jsr	(mark_piece_needed-code).l
 	addq.l	#4,sp
+
 line_164:
 	move.l	$6c(a5),$68(a5)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#0,d1
-	jsr	$13e8(a5)
+	jsr	$13e8(a5)			; rt_print_string_newline: PRINT of the string d0/d1 followed by a new line (CR LF)
+
 line_165:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+
 line_166:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	rts
+
 line_167:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-c_01f92:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+
+;------------------------------------------------------------------------------
+; Saves the screen (640x400, BITBLT from logbase $44E) into the buffer, then ESC j ESC E ESC e
+; (save cursor, clear screen, cursor on).
+;------------------------------------------------------------------------------
+save_screen:
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#0,d0
 	move.w	d0,d2
 	swap	d2
@@ -2780,7 +3217,7 @@ c_01f92:
 	move.l	#$190,d0
 	move.w	d0,d3
 	movea.l	$44e.l,a0
-	move.l	-$7fac(a6),d0
+	move.l	buffer(a6),d0
 	movea.l	d0,a1
 	moveq	#0,d4
 	moveq	#8,d1
@@ -2790,28 +3227,34 @@ c_01f92:
 	move.l	d3,d5
 	move.l	d3,(a1)+
 	moveq	#3,d0
-	jsr	$13bc(a5)			; BITBLT
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$13bc(a5)			; rt_bitblt_screen_to_mem: BITBLT screen -> memory: a1 = destination form, d0 = mode, d2-d5 = positions and size; no clipping
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	6,$1b,'j',$1b,'E',$1b,'e',$16
-	jsr	$13e0(a5)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$13e0(a5)			; rt_print_string: PRINT of the string d0 (address)/d1 (length) on the current output, no separator
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	rts
+
 line_168:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-c_01ff4:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+
+;------------------------------------------------------------------------------
+; Waits for a key (INPUT$(1)), ESC f ESC k (cursor off, restore cursor) and BITBLTs the saved
+; screen back from the buffer.
+;------------------------------------------------------------------------------
+wait_key_restore_screen:
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#1,d0
-	jsr	$1540(a5)			; INPUT$(n,channel): the channel chosen before it (jsr $1460(a5))
-	lea	-$7f90(a6),a2
-	jsr	$1450(a5)			; a string variable (a2) = the string
+	jsr	$1540(a5)			; rt_input_chars: INPUT$(n[,channel]): reads d0 characters from the input channel (chosen with rt_input_channel); out d0/d1 = temporary string
+	lea	a_str(a6),a2
+	jsr	$1450(a5)			; rt_string_assign: assigns the string d0/d1 to the string variable at a2 (allocates in the string heap with back pointer; GC, ERROR 7 when full)
 	move.l	$6c(a5),$68(a5)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	4,$1b,'f',$1b,'k',$16
-	jsr	$13e0(a5)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fac(a6),d0
+	jsr	$13e0(a5)			; rt_print_string: PRINT of the string d0 (address)/d1 (length) on the current output, no separator
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	buffer(a6),d0
 	movea.l	d0,a0
 	moveq	#0,d0
 	move.w	d0,d4
@@ -2828,486 +3271,608 @@ c_01ff4:
 	addq.l	#2,a0
 	move.l	(a0)+,d3
 	moveq	#3,d0
-	jsr	$13c0(a5)			; BITBLT
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$13c0(a5)			; rt_bitblt_mem_to_screen: BITBLT memory -> screen: a0 = source form, d0 = mode, d2-d5 = positions and size; clipped to CLIP when on
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	rts
+
 line_169:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 
+;------------------------------------------------------------------------------
+; HELP text for the Ctrl-C question (also explains the batch form "CUTLIB GEMDEMO -NJJ").
+;------------------------------------------------------------------------------
 HELP1:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	64,'Wollen Sie es in Ihrem Programm erlauben, da',$9e,' man mit [CTRL]-[C]',$00
-	jsr	$13e8(a5)
+	jsr	$13e8(a5)			; rt_print_string_newline: PRINT of the string d0/d1 followed by a new line (CR LF)
+
 line_171:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	66,'das gesamte Programm unterbrechen kann? Wenn ja, so geben Sie hier',$00
-	jsr	$13e8(a5)
+	jsr	$13e8(a5)			; rt_print_string_newline: PRINT of the string d0/d1 followed by a new line (CR LF)
+
 line_172:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	8,$27,'J',$27,' ein.',$00
-	jsr	$13e8(a5)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$13e8(a5)			; rt_print_string_newline: PRINT of the string d0/d1 followed by a new line (CR LF)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#0,d1
-	jsr	$13e8(a5)
+	jsr	$13e8(a5)			; rt_print_string_newline: PRINT of the string d0/d1 followed by a new line (CR LF)
+
 line_173:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	53,'P.S.: Im Batch-Betrieb kann man diese Fragen umgehen:'
-	jsr	$13e8(a5)
+	jsr	$13e8(a5)			; rt_print_string_newline: PRINT of the string d0/d1 followed by a new line (CR LF)
+
 line_174:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	19,'CUTLIB GEMDEMO -NJJ'
-	jsr	$13e8(a5)
+	jsr	$13e8(a5)			; rt_print_string_newline: PRINT of the string d0/d1 followed by a new line (CR LF)
+
 line_175:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	rts
+
 line_176:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 
+;------------------------------------------------------------------------------
+; HELP text for the character-output question (frames, SCREEN 0 line joining, CSRLIN/POS(0), HCOPY TEXT).
+;------------------------------------------------------------------------------
 HELP3:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	71,'Wenn Sie auf die zus',$84,'tzlichen Features der OMIKRON.BASIC-Zeichenausgabe'
-	jsr	$13e8(a5)
-line_178:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	jsr	$13ec(a5)			; a string constant, after the call
-	dc.b	46,'verzichten k',$94,'nnen, So geben Sie bitte ',$27,'N',$27,' ein.',$00
-	jsr	$13e8(a5)
-line_179:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	jsr	$13ec(a5)			; a string constant, after the call
-	dc.b	66,'Die zus',$84,'tzlichen Features sind z.B. das Setzen von Rahmen; Zeichen',$00
-	jsr	$13e8(a5)
-line_180:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	jsr	$13ec(a5)			; a string constant, after the call
-	dc.b	71,'einf',$81,'gen/l',$94,'schen; das Verbinden von Zeilen im SCREEN 0; die Abfrage von'
-	jsr	$13e8(a5)
-line_181:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	jsr	$13ec(a5)			; a string constant, after the call
-	dc.b	30,'CSRLIN und POS(0); HCOPY TEXT.',$00
-	jsr	$13e8(a5)
-line_182:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	rts
-line_183:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$13e8(a5)			; rt_print_string_newline: PRINT of the string d0/d1 followed by a new line (CR LF)
 
-HELP2:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	jsr	$13ec(a5)			; a string constant, after the call
-	dc.b	71,'Wenn Sie auf die zus',$84,'tzlichen Features der OMIKRON.BASIC-Zeicheneingabe'
-	jsr	$13e8(a5)
-line_185:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	jsr	$13ec(a5)			; a string constant, after the call
+line_178:
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	46,'verzichten k',$94,'nnen, So geben Sie bitte ',$27,'N',$27,' ein.',$00
-	jsr	$13e8(a5)
+	jsr	$13e8(a5)			; rt_print_string_newline: PRINT of the string d0/d1 followed by a new line (CR LF)
+
+line_179:
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
+	dc.b	66,'Die zus',$84,'tzlichen Features sind z.B. das Setzen von Rahmen; Zeichen',$00
+	jsr	$13e8(a5)			; rt_print_string_newline: PRINT of the string d0/d1 followed by a new line (CR LF)
+
+line_180:
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
+	dc.b	71,'einf',$81,'gen/l',$94,'schen; das Verbinden von Zeilen im SCREEN 0; die Abfrage von'
+	jsr	$13e8(a5)			; rt_print_string_newline: PRINT of the string d0/d1 followed by a new line (CR LF)
+
+line_181:
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
+	dc.b	30,'CSRLIN und POS(0); HCOPY TEXT.',$00
+	jsr	$13e8(a5)			; rt_print_string_newline: PRINT of the string d0/d1 followed by a new line (CR LF)
+
+line_182:
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	rts
+
+line_183:
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+
+;------------------------------------------------------------------------------
+; HELP text for the character-input question (ON HELP GOSUB, OPEN "K", CTRL-C, KEY n=).
+;------------------------------------------------------------------------------
+HELP2:
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
+	dc.b	71,'Wenn Sie auf die zus',$84,'tzlichen Features der OMIKRON.BASIC-Zeicheneingabe'
+	jsr	$13e8(a5)			; rt_print_string_newline: PRINT of the string d0/d1 followed by a new line (CR LF)
+
+line_185:
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
+	dc.b	46,'verzichten k',$94,'nnen, So geben Sie bitte ',$27,'N',$27,' ein.',$00
+	jsr	$13e8(a5)			; rt_print_string_newline: PRINT of the string d0/d1 followed by a new line (CR LF)
+
 line_186:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	68,'Die zus',$84,'tzlichen Features sind z.B. ON HELP GOSUB; OPEN ',$27,'K',$27,'; CTRL-C;',$00
-	jsr	$13e8(a5)
+	jsr	$13e8(a5)			; rt_print_string_newline: PRINT of the string d0/d1 followed by a new line (CR LF)
+
 line_187:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	jsr	$13ec(a5)			; a string constant, after the call
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	jsr	$13ec(a5)			; rt_string_constant: string constant after the call (length byte, text, padded to even): out d0 = address, d1 = length; returns past it
 	dc.b	54,'L',$94,'schen des Buffers mit [Alternate]-[Control]; KEY n=.',$00
-	jsr	$13e8(a5)
+	jsr	$13e8(a5)			; rt_print_string_newline: PRINT of the string d0/d1 followed by a new line (CR LF)
+
 line_188:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	rts
+
 line_189:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-c_02424:
-	move.l	(sp)+,-$7ff4(a6)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+
+check_tos_error_restore:
+	move.l	(sp)+,piece(a6)
 	rts
-c_0242a:
+
+;------------------------------------------------------------------------------
+; PROCEDURE check_tos_error(code): code < 0: closes both files and raises ERROR 57 - code*256
+; (the TOS error in the upper byte).
+; Parameters (from the stack): piece
+; The variables' values before the call are restored on return (check_tos_error_restore).
+;------------------------------------------------------------------------------
+check_tos_error:
 	lea	$4(sp),a1
-	lea	-$7ff4(a6),a0
+	lea	piece(a6),a0
 	move.l	(a0)+,-(sp)
 	move.l	(a1)+,-(a0)
-	pea	c_02424(pc)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	tst.l	-$7ff4(a6)
-	bge.w	c_02466
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	jsr	(c_027bc-code).l
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7ff4(a6),d1
+	pea	check_tos_error_restore(pc)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	tst.l	piece(a6)
+	bge.w	.l02466
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	jsr	(close_all_files-code).l
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	piece(a6),d1
 	lsl.l	#8,d1
-	moveq	#57,d0
+	moveq	#57,d0				; ERROR 57 with the TOS code in the upper byte
 	sub.l	d1,d0
-	jsr	$1468(a5)			; ERROR n (in d0); STOP is error $21
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-c_02466:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1468(a5)			; rt_error: ERROR n (d0; STOP is error $21): maps TOS errors, sets ERR/ERL/ERR$, resets output; jumps to the ON ERROR target or prints the message and ends
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+.l02466:
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	rts
+
 line_190:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-c_02470:
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+
+fcreate_file_restore:
 	lea	$14(sp),a1
-	lea	-$7fc8(a6),a0
+	lea	handle(a6),a0
 	move.l	(a0)+,-(a1)
 	move.l	(sp)+,-(a0)
-	move.l	(sp)+,-$7fcc(a6)
+	move.l	(sp)+,count(a6)
 	rts
-c_02482:
+
+;------------------------------------------------------------------------------
+; PROCEDURE fcreate_file(name_addr, R handle): handle = Fcreate(name, 0) (GEMDOS 60), checked.
+; Parameters (from the stack): count, handle
+; The variables' values before the call are restored on return (fcreate_file_restore).
+;------------------------------------------------------------------------------
+fcreate_file:
 	lea	$4(sp),a1
-	lea	-$7fcc(a6),a0
+	lea	count(a6),a0
 	move.l	(a0)+,-(sp)
 	move.l	(a1)+,-(a0)
-	lea	-$7fc8(a6),a0
+	lea	handle(a6),a0
 	move.l	(a0)+,-(sp)
 	move.l	(a1)+,-(a0)
-	pea	c_02470(pc)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	pea	fcreate_file_restore(pc)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#0,d0
 	move.w	d0,-(sp)
-	move.l	-$7fcc(a6),d0
+	move.l	count(a6),d0
 	ext.l	d0
 	move.w	d0,-(sp)
-	move.l	-$7fcc(a6),d0
+	move.l	count(a6),d0
 	swap	d0
 	ext.l	d0
 	move.w	d0,-(sp)
-	moveq	#60,d0
+	moveq	#60,d0				; GEMDOS 60 Fcreate
 	move.w	d0,-(sp)
-	jsr	$1690(a5)
+	jsr	$1690(a5)			; rt_gemdos: GEMDOS call (trap #1) with the parameters on the caller's stack; events disabled meanwhile; out d0 with flags set
 	addq.l	#8,sp
-	move.l	d0,-$7fc8(a6)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fc8(a6),-(sp)
-	jsr	(c_0242a-code).l
+	move.l	d0,handle(a6)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	handle(a6),-(sp)
+	jsr	(check_tos_error-code).l
 	addq.l	#4,sp
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	rts
+
 line_191:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-c_024dc:
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+
+fopen_file_restore:
 	lea	$1c(sp),a1
-	lea	-$7fc8(a6),a0
+	lea	handle(a6),a0
 	move.l	(a0)+,-(a1)
 	move.l	(sp)+,-(a0)
-	move.l	(sp)+,-$7fe4(a6)
-	move.l	(sp)+,-$7fcc(a6)
+	move.l	(sp)+,mode(a6)
+	move.l	(sp)+,count(a6)
 	rts
-c_024f2:
+
+;------------------------------------------------------------------------------
+; PROCEDURE fopen_file(name_addr, mode, R handle): handle = Fopen(name, mode) (GEMDOS 61), checked.
+; Parameters (from the stack): count, mode, handle
+; The variables' values before the call are restored on return (fopen_file_restore).
+;------------------------------------------------------------------------------
+fopen_file:
 	lea	$4(sp),a1
-	lea	-$7fcc(a6),a0
+	lea	count(a6),a0
 	move.l	(a0)+,-(sp)
 	move.l	(a1)+,-(a0)
-	lea	-$7fe4(a6),a0
+	lea	mode(a6),a0
 	move.l	(a0)+,-(sp)
 	move.l	(a1)+,-(a0)
-	lea	-$7fc8(a6),a0
+	lea	handle(a6),a0
 	move.l	(a0)+,-(sp)
 	move.l	(a1)+,-(a0)
-	pea	c_024dc(pc)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fe4(a6),d0
+	pea	fopen_file_restore(pc)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	mode(a6),d0
 	move.w	d0,-(sp)
-	move.l	-$7fcc(a6),d0
+	move.l	count(a6),d0
 	ext.l	d0
 	move.w	d0,-(sp)
-	move.l	-$7fcc(a6),d0
+	move.l	count(a6),d0
 	swap	d0
 	ext.l	d0
 	move.w	d0,-(sp)
-	moveq	#61,d0
+	moveq	#61,d0				; GEMDOS 61 Fopen
 	move.w	d0,-(sp)
-	jsr	$1690(a5)
+	jsr	$1690(a5)			; rt_gemdos: GEMDOS call (trap #1) with the parameters on the caller's stack; events disabled meanwhile; out d0 with flags set
 	addq.l	#8,sp
-	move.l	d0,-$7fc8(a6)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fc8(a6),-(sp)
-	jsr	(c_0242a-code).l
+	move.l	d0,handle(a6)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	handle(a6),-(sp)
+	jsr	(check_tos_error-code).l
 	addq.l	#4,sp
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	rts
+
 line_192:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-c_02556:
-	move.l	(sp)+,-$7fe4(a6)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+
+fseek_file_restore:
+	move.l	(sp)+,mode(a6)
 	lea	$14(sp),a1
-	lea	-$7fdc(a6),a0
+	lea	pos(a6),a0
 	move.l	(a0)+,-(a1)
 	move.l	(sp)+,-(a0)
-	move.l	(sp)+,-$7fc8(a6)
+	move.l	(sp)+,handle(a6)
 	rts
-c_0256c:
+
+;------------------------------------------------------------------------------
+; PROCEDURE fseek_file(handle, offset, mode): Fseek(offset, handle, mode) (GEMDOS 66), checked.
+; Parameters (from the stack): handle, pos, mode
+; The variables' values before the call are restored on return (fseek_file_restore).
+;------------------------------------------------------------------------------
+fseek_file:
 	lea	$4(sp),a1
-	lea	-$7fc8(a6),a0
+	lea	handle(a6),a0
 	move.l	(a0)+,-(sp)
 	move.l	(a1)+,-(a0)
-	lea	-$7fdc(a6),a0
+	lea	pos(a6),a0
 	move.l	(a0)+,-(sp)
 	move.l	(a1)+,-(a0)
-	lea	-$7fe4(a6),a0
+	lea	mode(a6),a0
 	move.l	(a0)+,-(sp)
 	move.l	(a1)+,-(a0)
-	pea	c_02556(pc)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fe4(a6),d0
+	pea	fseek_file_restore(pc)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	mode(a6),d0
 	move.w	d0,-(sp)
-	move.l	-$7fc8(a6),d0
+	move.l	handle(a6),d0
 	move.w	d0,-(sp)
-	move.l	-$7fdc(a6),d0
+	move.l	pos(a6),d0
 	ext.l	d0
 	move.w	d0,-(sp)
-	move.l	-$7fdc(a6),d0
+	move.l	pos(a6),d0
 	swap	d0
 	ext.l	d0
 	move.w	d0,-(sp)
-	moveq	#66,d0
+	moveq	#66,d0				; GEMDOS 66 Fseek
 	move.w	d0,-(sp)
-	jsr	$1690(a5)
+	jsr	$1690(a5)			; rt_gemdos: GEMDOS call (trap #1) with the parameters on the caller's stack; events disabled meanwhile; out d0 with flags set
 	lea	$a(sp),sp
-	move.l	d0,-$7fdc(a6)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fdc(a6),-(sp)
-	jsr	(c_0242a-code).l
+	move.l	d0,pos(a6)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	pos(a6),-(sp)
+	jsr	(check_tos_error-code).l
 	addq.l	#4,sp
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	rts
+
 line_193:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-c_025d8:
-	move.l	(sp)+,-$7fdc(a6)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+
+fread_file_restore:
+	move.l	(sp)+,pos(a6)
 	lea	$14(sp),a1
-	lea	-$7fcc(a6),a0
+	lea	count(a6),a0
 	move.l	(a0)+,-(a1)
 	move.l	(sp)+,-(a0)
-	move.l	(sp)+,-$7fc8(a6)
+	move.l	(sp)+,handle(a6)
 	rts
-c_025ee:
+
+;------------------------------------------------------------------------------
+; PROCEDURE fread_file(handle, R count, buffer): count = Fread(handle, count, buffer) (GEMDOS 63), checked.
+; Parameters (from the stack): handle, count, pos
+; The variables' values before the call are restored on return (fread_file_restore).
+;------------------------------------------------------------------------------
+fread_file:
 	lea	$4(sp),a1
-	lea	-$7fc8(a6),a0
+	lea	handle(a6),a0
 	move.l	(a0)+,-(sp)
 	move.l	(a1)+,-(a0)
-	lea	-$7fcc(a6),a0
+	lea	count(a6),a0
 	move.l	(a0)+,-(sp)
 	move.l	(a1)+,-(a0)
-	lea	-$7fdc(a6),a0
+	lea	pos(a6),a0
 	move.l	(a0)+,-(sp)
 	move.l	(a1)+,-(a0)
-	pea	c_025d8(pc)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fdc(a6),d0
+	pea	fread_file_restore(pc)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	pos(a6),d0
 	ext.l	d0
 	move.w	d0,-(sp)
-	move.l	-$7fdc(a6),d0
+	move.l	pos(a6),d0
 	swap	d0
 	ext.l	d0
 	move.w	d0,-(sp)
-	move.l	-$7fcc(a6),d0
+	move.l	count(a6),d0
 	ext.l	d0
 	move.w	d0,-(sp)
-	move.l	-$7fcc(a6),d0
+	move.l	count(a6),d0
 	swap	d0
 	ext.l	d0
 	move.w	d0,-(sp)
-	move.l	-$7fc8(a6),d0
+	move.l	handle(a6),d0
 	move.w	d0,-(sp)
-	moveq	#63,d0
+	moveq	#63,d0				; GEMDOS 63 Fread
 	move.w	d0,-(sp)
-	jsr	$1690(a5)
+	jsr	$1690(a5)			; rt_gemdos: GEMDOS call (trap #1) with the parameters on the caller's stack; events disabled meanwhile; out d0 with flags set
 	lea	$c(sp),sp
-	move.l	d0,-$7fcc(a6)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fcc(a6),-(sp)
-	jsr	(c_0242a-code).l
+	move.l	d0,count(a6)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	count(a6),-(sp)
+	jsr	(check_tos_error-code).l
 	addq.l	#4,sp
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	rts
+
 line_194:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-c_02666:
-	move.l	(sp)+,-$7fdc(a6)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+
+fwrite_file_restore:
+	move.l	(sp)+,pos(a6)
 	lea	$14(sp),a1
-	lea	-$7fcc(a6),a0
+	lea	count(a6),a0
 	move.l	(a0)+,-(a1)
 	move.l	(sp)+,-(a0)
-	move.l	(sp)+,-$7fc8(a6)
+	move.l	(sp)+,handle(a6)
 	rts
-c_0267c:
+
+;------------------------------------------------------------------------------
+; PROCEDURE fwrite_file(handle, R count, buffer): count = Fwrite(handle, count, buffer) (GEMDOS 64), checked.
+; Parameters (from the stack): handle, count, pos
+; The variables' values before the call are restored on return (fwrite_file_restore).
+;------------------------------------------------------------------------------
+fwrite_file:
 	lea	$4(sp),a1
-	lea	-$7fc8(a6),a0
+	lea	handle(a6),a0
 	move.l	(a0)+,-(sp)
 	move.l	(a1)+,-(a0)
-	lea	-$7fcc(a6),a0
+	lea	count(a6),a0
 	move.l	(a0)+,-(sp)
 	move.l	(a1)+,-(a0)
-	lea	-$7fdc(a6),a0
+	lea	pos(a6),a0
 	move.l	(a0)+,-(sp)
 	move.l	(a1)+,-(a0)
-	pea	c_02666(pc)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fdc(a6),d0
+	pea	fwrite_file_restore(pc)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	pos(a6),d0
 	ext.l	d0
 	move.w	d0,-(sp)
-	move.l	-$7fdc(a6),d0
+	move.l	pos(a6),d0
 	swap	d0
 	ext.l	d0
 	move.w	d0,-(sp)
-	move.l	-$7fcc(a6),d0
+	move.l	count(a6),d0
 	ext.l	d0
 	move.w	d0,-(sp)
-	move.l	-$7fcc(a6),d0
+	move.l	count(a6),d0
 	swap	d0
 	ext.l	d0
 	move.w	d0,-(sp)
-	move.l	-$7fc8(a6),d0
+	move.l	handle(a6),d0
 	move.w	d0,-(sp)
-	moveq	#64,d0
+	moveq	#64,d0				; GEMDOS 64 Fwrite
 	move.w	d0,-(sp)
-	jsr	$1690(a5)
+	jsr	$1690(a5)			; rt_gemdos: GEMDOS call (trap #1) with the parameters on the caller's stack; events disabled meanwhile; out d0 with flags set
 	lea	$c(sp),sp
-	move.l	d0,-$7fcc(a6)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fcc(a6),-(sp)
-	jsr	(c_0242a-code).l
+	move.l	d0,count(a6)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	count(a6),-(sp)
+	jsr	(check_tos_error-code).l
 	addq.l	#4,sp
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	rts
+
 line_195:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-c_026f4:
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+
+fclose_file_restore:
 	lea	$c(sp),a1
-	lea	-$7fc8(a6),a0
+	lea	handle(a6),a0
 	move.l	(a0)+,-(a1)
 	move.l	(sp)+,-(a0)
 	rts
-c_02702:
+
+;------------------------------------------------------------------------------
+; PROCEDURE fclose_file(R handle): Fclose (GEMDOS 62), checked; handle = 0.
+; Parameters (from the stack): handle
+; The variables' values before the call are restored on return (fclose_file_restore).
+;------------------------------------------------------------------------------
+fclose_file:
 	lea	$4(sp),a1
-	lea	-$7fc8(a6),a0
+	lea	handle(a6),a0
 	move.l	(a0)+,-(sp)
 	move.l	(a1)+,-(a0)
-	pea	c_026f4(pc)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	bra.w	c_02720
-c_0271a:
-	move.l	(sp)+,-$7fc4(a6)
+	pea	fclose_file_restore(pc)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	bra.w	fclose_file_body
+
+fclose_file_body_restore:
+	move.l	(sp)+,result(a6)
 	rts
-c_02720:
-	move.l	-$7fc4(a6),-(sp)
-	pea	c_0271a(pc)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fc8(a6),d0
+
+;------------------------------------------------------------------------------
+; Body of fclose_file with LOCAL result (-$7fc4).
+; LOCAL: result
+; The variables' values before the call are restored on return (fclose_file_body_restore).
+;------------------------------------------------------------------------------
+fclose_file_body:
+	move.l	result(a6),-(sp)
+	pea	fclose_file_body_restore(pc)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	handle(a6),d0
 	move.w	d0,-(sp)
-	moveq	#62,d0
+	moveq	#62,d0				; GEMDOS 62 Fclose
 	move.w	d0,-(sp)
-	jsr	$1690(a5)
+	jsr	$1690(a5)			; rt_gemdos: GEMDOS call (trap #1) with the parameters on the caller's stack; events disabled meanwhile; out d0 with flags set
 	addq.l	#4,sp
-	move.l	d0,-$7fc4(a6)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fc4(a6),-(sp)
-	jsr	(c_0242a-code).l
+	move.l	d0,result(a6)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	result(a6),-(sp)
+	jsr	(check_tos_error-code).l
 	addq.l	#4,sp
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#0,d0
-	move.l	d0,-$7fc8(a6)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	move.l	d0,handle(a6)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	rts
+
 line_196:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-c_02764:
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+
+fclose_if_open_restore:
 	lea	$c(sp),a1
-	lea	-$7fc8(a6),a0
+	lea	handle(a6),a0
 	move.l	(a0)+,-(a1)
 	move.l	(sp)+,-(a0)
 	rts
-c_02772:
+
+;------------------------------------------------------------------------------
+; PROCEDURE fclose_if_open(R handle): Fclose when handle <> 0 (no error check); handle = 0.
+; Parameters (from the stack): handle
+; The variables' values before the call are restored on return (fclose_if_open_restore).
+;------------------------------------------------------------------------------
+fclose_if_open:
 	lea	$4(sp),a1
-	lea	-$7fc8(a6),a0
+	lea	handle(a6),a0
 	move.l	(a0)+,-(sp)
 	move.l	(a1)+,-(a0)
-	pea	c_02764(pc)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fc8(a6),d0
+	pea	fclose_if_open_restore(pc)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	handle(a6),d0
 	tst.l	d0
-	beq.w	c_027b2
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fc8(a6),d0
+	beq.w	.l027b2
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	handle(a6),d0
 	move.w	d0,-(sp)
 	moveq	#62,d0
 	move.w	d0,-(sp)
-	jsr	$1690(a5)
+	jsr	$1690(a5)			; rt_gemdos: GEMDOS call (trap #1) with the parameters on the caller's stack; events disabled meanwhile; out d0 with flags set
 	addq.l	#4,sp
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	moveq	#0,d0
-	move.l	d0,-$7fc8(a6)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-c_027b2:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	move.l	d0,handle(a6)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+.l027b2:
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	rts
+
 line_197:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-c_027bc:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fc0(a6),-(sp)
-	jsr	(c_02772-code).l
-	move.l	(sp)+,-$7fc0(a6)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7fa0(a6),-(sp)
-	jsr	(c_02772-code).l
-	move.l	(sp)+,-$7fa0(a6)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+
+;------------------------------------------------------------------------------
+; Closes the program and the .tmp file if open (used before raising an error).
+;------------------------------------------------------------------------------
+close_all_files:
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	prg_handle(a6),-(sp)
+	jsr	(fclose_if_open-code).l
+	move.l	(sp)+,prg_handle(a6)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	tmp_handle(a6),-(sp)
+	jsr	(fclose_if_open-code).l
+	move.l	(sp)+,tmp_handle(a6)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	rts
+
 line_198:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-c_027ea:
-	move.l	(sp)+,-$7ff4(a6)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+
+mark_piece_needed_restore:
+	move.l	(sp)+,piece(a6)
 	rts
-c_027f0:
+
+;------------------------------------------------------------------------------
+; PROCEDURE mark_piece_needed(n): when piece n is not yet needed, flags it and recursively marks
+; every piece in its BASLIB.REQ list (req%(piece_start%(n)) .. req%(piece_start%(n+1)-2)).
+; Parameters (from the stack): piece
+; The variables' values before the call are restored on return (mark_piece_needed_restore).
+;------------------------------------------------------------------------------
+mark_piece_needed:
 	lea	$4(sp),a1
-	lea	-$7ff4(a6),a0
+	lea	piece(a6),a0
 	move.l	(a0)+,-(sp)
 	move.l	(a1)+,-(a0)
-	pea	c_027ea(pc)
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	bra.w	c_0280e
-c_02808:
-	move.l	(sp)+,-$7ff8(a6)
+	pea	mark_piece_needed_restore(pc)
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	bra.w	mark_piece_needed_body
+
+mark_piece_needed_body_restore:
+	move.l	(sp)+,i(a6)
 	rts
-c_0280e:
-	move.l	-$7ff8(a6),-(sp)
-	pea	c_02808(pc)
+
+;------------------------------------------------------------------------------
+; Body of mark_piece_needed with LOCAL j (-$7ff8).
+; LOCAL: i
+; The variables' values before the call are restored on return (mark_piece_needed_body_restore).
+;------------------------------------------------------------------------------
+mark_piece_needed_body:
+	move.l	i(a6),-(sp)
+	pea	mark_piece_needed_body_restore(pc)
+
 line_199:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	movea.l	-$7f52(a6),a2
-	move.l	-$7ff4(a6),d0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	movea.l	neededL_arr(a6),a2
+	move.l	piece(a6),d0
 	add.l	d0,d0
 	add.l	d0,d0
 	adda.l	d0,a2
 	move.l	(a2),d0
 	tst.l	d0
 	bne.w	line_205
+
 line_200:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	movea.l	-$7f52(a6),a2
-	move.l	-$7ff4(a6),d0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	movea.l	neededL_arr(a6),a2
+	move.l	piece(a6),d0
 	add.l	d0,d0
 	add.l	d0,d0
 	adda.l	d0,a2
 	moveq	#1,d0
 	move.l	d0,(a2)
+
 line_201:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	movea.l	-$7f4e(a6),a2
-	move.l	-$7ff4(a6),d0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	movea.l	piece_startL_arr(a6),a2
+	move.l	piece(a6),d0
 	add.l	d0,d0
 	add.l	d0,d0
 	adda.l	d0,a2
 	move.l	(a2),d0
-	move.l	d0,-$7ff8(a6)
-	movea.l	-$7f4e(a6),a2
-	move.l	-$7ff4(a6),d0
+	move.l	d0,i(a6)
+	movea.l	piece_startL_arr(a6),a2
+	move.l	piece(a6),d0
 	addq.l	#1,d0
 	add.l	d0,d0
 	add.l	d0,d0
@@ -3315,14 +3880,15 @@ line_201:
 	move.l	(a2),d0
 	subq.l	#2,d0
 	move.l	d0,-(sp)
-	move.l	-$7ff8(a6),d0
-	bra.w	c_028d4
+	move.l	i(a6),d0
+	bra.w	mark_requirements_loop_test
+
 line_202:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	movea.l	-$7f52(a6),a2
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	movea.l	neededL_arr(a6),a2
 	move.l	a2,-(sp)
-	movea.l	-$7f5a(a6),a2
-	move.l	-$7ff8(a6),d0
+	movea.l	req_arr(a6),a2
+	move.l	i(a6),d0
 	add.l	d0,d0
 	adda.l	d0,a2
 	movea.l	a2,a0
@@ -3335,37 +3901,48 @@ line_202:
 	move.l	(a2),d0
 	tst.l	d0
 	bne.w	line_203
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	movea.l	-$7f5a(a6),a2
-	move.l	-$7ff8(a6),d0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	movea.l	req_arr(a6),a2
+	move.l	i(a6),d0
 	add.l	d0,d0
 	adda.l	d0,a2
 	move.w	(a2),d0
 	ext.l	d0
 	move.l	d0,-(sp)
-	jsr	(c_027f0-code).l
+	jsr	(mark_piece_needed-code).l
 	addq.l	#4,sp
+
 line_203:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	move.l	-$7ff8(a6),d0
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	move.l	i(a6),d0
 	addq.l	#1,d0
-	move.l	d0,-$7ff8(a6)
-c_028d4:
+	move.l	d0,i(a6)
+
+;------------------------------------------------------------------------------
+; FOR test of the requirement-list loop.
+;------------------------------------------------------------------------------
+mark_requirements_loop_test:
 	cmp.l	(sp),d0
 	ble.w	line_202
 	addq.l	#4,sp
+
 line_204:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+
 line_205:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
 	rts
+
+;------------------------------------------------------------------------------
+; End of the program (END) and the line-number table trailer.
+;------------------------------------------------------------------------------
 line_ffff:
-	jsr	$1388(a5)			; between statements (multitasking, TRON): nothing
-	jsr	$1390(a5)			; END
+	jsr	$1388(a5)			; rt_between_statements: called between statements (multitasking, TRON): records the statement address and sp for errors/RESUME; patched to run pending events
+	jsr	$1390(a5)			; rt_end: END: restores the system (events, vectors, screen, VDI/AES), closes files and exits the program
 	dc.w	$00ff
 	dc.w	$ffff
 	moveq	#4,d0
-	jsr	$1468(a5)			; ERROR n (in d0); STOP is error $21
+	jsr	$1468(a5)			; rt_error: ERROR n (d0; STOP is error $21): maps TOS errors, sets ERR/ERL/ERR$, resets output; jumps to the ON ERROR target or prints the message and ends
 code_end:
 
 ; The line table: each line number and its offset in the code.
