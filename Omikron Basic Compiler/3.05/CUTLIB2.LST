@@ -227,12 +227,12 @@
  GEMDOS (,59,L LPEEK( VARPTR(S1$))+ LPEEK( SEGPTR +28))
  RETURN
 
- '?? linea #0:'?? d0 read before it is set:'?? d0 read before it is set
+ DEF FN P2af6%L = WPEEK( VARPTR( MOUSEX )+4)
  DEF FN P2b30%L =(FN P2af6%L=0)
 
  DEF PROC P2b84(S8$,R S2$,R S7$,R L14%L)
  LOCAL S6$,S9$="",L8%L=0,L20%L,L21%L=FN P2b30%L,L1%L,L23%L,L24%L
- IF L21%L THEN MOUSEOFF ELSE L20%L=FN P2af6%L:'?? linea #0:'?? d0 read before it is set:'?? move.w d0,(a0)
+ IF L21%L THEN MOUSEOFF ELSE L20%L=FN P2af6%L: WPOKE VARPTR( MOUSEX )+4,1
  XBIOS (L1%L,4)
  L23%L=320-(L1%L=2)*320
  L24%L=(L1%L=0)*200+400
@@ -275,5 +275,5 @@
  ENDIF
  UNTIL L14%L=0
  IF L8%L THEN FRE (L8%L)
- IF L21%L THEN MOUSEON ELSE '?? linea #0:'?? d0 read before it is set:'?? move.w d0,(a0)
+ IF L21%L THEN MOUSEON ELSE WPOKE VARPTR( MOUSEX )+4,L20%L
  RETURN

@@ -14,7 +14,7 @@
  P195c
  P187e
  UNTIL L17%L= LEN(S6$)
- L10%L= INSTR(S6$,","): IF L10%L THEN S4$= MID$(S6$,L10%L+1)+",":'?? condition :'?? d0 read before it is set
+ L10%L= INSTR(S6$,","): IF L10%L THEN S4$= MID$(S6$,L10%L+1)+",":S6$= LEFT$(S6$,L10%L-1)
  P1b1c(S6$)
  L10%L= MIN( INSTR( MIRROR$(S6$)+"\","\"), INSTR( MIRROR$(S6$)+":",":"))-1
  S1$= LEFT$(S6$, LEN(S6$)-L10%L):S6$= RIGHT$(S6$,L10%L)
