@@ -16,10 +16,9 @@
 ; The library starts with lea -2(pc),a6 and a bra.w over the code that moves everything from a5_base on up by
 ; $1380, clearing the room it leaves: that is the runtime's variable area, which a compiled program reaches
 ; through a5.  After it, at $1380(a5), is the jump table: a bra.w to each routine.  A program calls routine n
-; as jsr $1388+4*n(a5).  The routines are named after the calls: what gfadec's decompiler knows of them, or
-; the statements and functions whose code the 4.08E compiler makes call them; rt_xxxx (the offset from a5)
-; otherwise.  mod_xxx is a piece of the library that CUTLIB keeps or leaves out as a whole (from the library's
-; CUTLIB tables), not called through the table.
+; as jsr $1388+4*n(a5); rt_xxx names the routine entry n+2 jumps to, after what its code does (the same
+; numbering in every library).  The other routines are named after what they do too; a header that says
+; "piece $xxx" gives the part of the library CUTLIB keeps or leaves out as a whole (from the CUTLIB tables).
 
 ; The runtime's variables, as offsets from a5 (a5_base, once the start-up has moved the library up).
 sort_state	equ	$4			; SORT: saved d0/d1/sp (scratch longs at 4(a5))
