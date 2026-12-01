@@ -1,0 +1,206 @@
+ 'CLEAR ,8192
+ Trace_On: IF 0 THEN DEF PROC Trace_On: RETURN
+ ' CUTLIB NAME -NJJ -511; alle .SEG's bis 511
+ PRINT "f";:Mem%L= MEMORY(60000):Upto%L=-1
+ GEMDOS (D%L,$19):A%L=Mem%L: GEMDOS (R%L,$47, HIGH(A%L), LOW(A%L),0)
+ Path$= CHR$(D%L+65)+":": WHILE PEEK(A%L):Path$=Path$+ CHR$( PEEK(A%L)):A%L=A%L+1: WEND :Path$=Path$+"\"
+ Compiler%L= LPEEK( SEGPTR +20)=0
+ IF Compiler%L THEN
+    Basepage%L= LPEEK( SEGPTR +64)
+    FOR I%L=1 TO PEEK(Basepage%L+128):F$=F$+ UPPER$( CHR$( PEEK(Basepage%L+128+I%L))): NEXT
+    Kill_Sp(F$)
+    REPEAT
+       L%L= LEN(F$)
+       IF UPPER$( RIGHT$(F$,7))=" -NOINF" THEN F$= LEFT$(F$, LEN(F$)-7):Kill_Sp(F$):Noinf%L=1
+       Dashtst1
+       Dashtst2
+    UNTIL L%L= LEN(F$)
+    P%L= INSTR(F$,","): IF P%L THEN Link$= MID$(F$,P%L+1)+",":F$= LEFT$(F$,P%L-1)
+    Kill_Sp(F$)
+    P%L= MIN( INSTR( MIRROR$(F$)+"\","\"), INSTR( MIRROR$(F$)+":",":"))-1
+    A$= LEFT$(F$, LEN(F$)-P%L):F$= RIGHT$(F$,P%L)
+    IF MID$(A$,2,1)=":" THEN
+       D%L= ASC(A$)-65:A$= MID$(A$,3)
+       A%L=Mem%L: GEMDOS (R%L,$47, HIGH(A%L), LOW(A%L),D%L+1)
+       Path$= CHR$(D%L+65)+":": WHILE PEEK(A%L):Path$=Path$+ CHR$( PEEK(A%L)):A%L=A%L+1: WEND :Path$=Path$+"\"
+    ENDIF
+    IF LEFT$(A$,1)="\" THEN Path$= LEFT$(Path$,3):A$= MID$(A$,2)
+    Path$=Path$+A$
+ ENDIF MOUSEON : MOUSEOFF
+ Select$=Path$+"*.PRG"
+ IF LEN(F$)=0 THEN MOUSEON : FILESELECT (Select$,F$,B%L): MOUSEOFF ELSE B%L=1
+ IF B%L<>1 OR LEN(F$)=0 THEN END
+ IF INSTR(F$,".") THEN
+    IF RIGHT$(F$,4)=".PRG" THEN
+    F$= LEFT$(F$, LEN(F$)-4)
+    ELSE
+       PRINT "l? Nur .PRG-Dateien kînnen bearbeitet werden!";:A$= INPUT$(1): END
+    ENDIF
+ ENDIF
+ P%L= MIN( INSTR( MIRROR$(Select$)+"\","\"), INSTR( MIRROR$(Select$)+":",":"))-1
+ F$= LEFT$(Select$, LEN(Select$)-P%L)+F$
+ F_Name%L= MEMORY(F$+".prg"):F_Nam2%L= MEMORY(F$+".tmp")
+ DIM Req%(1600),Req%L(1000),Reqp%L(1000)
+ OPEN "F",1,"baslib.req"
+ IF EOF(1) THEN
+    IF LPEEK($4C2) AND 4 THEN P$="c:\" ELSE P$="a:\"
+ ELSE
+    P$=""
+ ENDIF CLOSE 1
+ BLOAD P$+"baslib.req", LPEEK( SEGPTR +20)+ LPEEK( VARPTR(Req%(0)))
+ FOR I%L=0 TO 1600
+    IF Req%(I%L)<0 THEN Anzahl%L=Anzahl%L+1:Reqp%L(Anzahl%L)=I%L+1
+ NEXT
+ DIM Dat%(25000),Rel%(25000),Adr%(25000)
+ BLOAD P$+"baslib_3", LPEEK( SEGPTR +20)+ LPEEK( VARPTR(Dat%(0)))
+ BLOAD P$+"baslib.rel", LPEEK( SEGPTR +20)+ LPEEK( VARPTR(Rel%(0)))+28
+ FOR I%L=0 TO 13:Rel%(I%L)=320: NEXT ' 320 = main
+ Getreq(F$)
+ WHILE LEN(Link$)
+    P%L= INSTR(Link$,","):N$= LEFT$(Link$,P%L-1):Link$= MID$(Link$,P%L+1)
+    Kill_Sp(N$): IF LEN(N$) THEN Getreq(N$)
+ WEND
+ Req(320)
+ FOR B%L=0 TO Upto%L:Req(B%L): NEXT
+ IF LEN(Req$) THEN
+    FOR I%L=1 TO 3: IF MID$( UPPER$(Req$),I%L,1)="J" THEN Req(320+I%L) ENDIF NEXT
+ ELSE
+    PRINT @(24,10);"Hilfe: [HELP]-Taste!";
+    PRINT @(21,0);
+    Select(321,"Unterbrechen mit Ctrl-C erlaubt   (J/N)")
+    Select(322,"Zeicheneingabe Åber OMIKRON.BASIC (J/N)")
+    Select(323,"Zeichenausgabe Åber OMIKRON.BASIC (J/N)")
+ ENDIF
+ IF Noinf%L=0 THEN Req(319)
+ Code%L=Dat%(1) SHL 16 OR (Dat%(2) AND $FFFF):Pc2%L=0
+ FOR Pc%L=0 TO (Code%L+28)\2
+    Adr%(Pc%L)=Pc2%L: IF Req%L(Rel%(Pc%L) AND $FFF) THEN Pc2%L=Pc2%L+1
+ NEXT
+ FOR Pc%L=0 TO (Code%L+28)\2
+    IF Adr%(Pc%L)<>Adr%(Pc%L+1) THEN
+       IF Rel%(Pc%L)<0 THEN
+          IF Dat%(Pc%L) SHR 12=6 THEN
+             R%L=Dat%(Pc%L) AND 255
+             IF R%L=0 THEN GOTO B16
+             IF R%L>127 THEN R%L=R%L-256
+             R2%L=(Adr%(Pc%L+1+R%L\2)-Adr%(Pc%L+1)) SHL 1
+             IF R2%L=0 THEN
+                Dat%(Adr%(Pc%L))=$4E71' NOP
+             ELSE
+                Dat%(Adr%(Pc%L))=(Dat%(Pc%L) AND -256) OR (R2%L AND 255)
+             ENDIF
+          ELSE
+            -B16
+             Dat%(Adr%(Pc%L))=Dat%(Pc%L):Pc%L=Pc%L+1
+             R%L=Dat%(Pc%L):Dat%(Adr%(Pc%L))=(Adr%(Pc%L+R%L\2)-Adr%(Pc%L)) SHL 1
+          ENDIF
+       ELSE
+          Dat%(Adr%(Pc%L))=Dat%(Pc%L)
+       ENDIF
+    ENDIF
+ NEXT
+ L%L=Pc2%L*2
+ IF Adr%(17)=16 THEN
+    Sp%L=17+Dat%(17)\2
+    FOR I%L=Sp%L TO Pc2%L-2496-1:Dat%(I%L)=Dat%(I%L+2496): NEXT :L%L=L%L-4992
+ ENDIF
+ Dat%(1)= HIGH(L%L-28):Dat%(2)= LOW(L%L-28)
+ F_Open(F_Name%L,0,Handle%L):F_Create(F_Nam2%L,Handle2%L)
+ F_Read(Handle%L,28,Mem%L):F_Seek(Handle%L, LPEEK(Mem%L+2),1)
+ Dat%(3)= WPEEK(Mem%L+6):Dat%(4)= WPEEK(Mem%L+8)
+ F_Write(Handle2%L,L%L, LPEEK( SEGPTR +20)+ LPEEK( VARPTR(Dat%(0))))
+ REPEAT
+    L%L=60000:F_Read(Handle%L,L%L,Mem%L)
+    L2%L=L%L:F_Write(Handle2%L,L2%L,Mem%L)
+    IF L2%L<>L%L THEN F_Close: ERROR 61
+ UNTIL L%L=0
+ F_Close(Handle%L):F_Close(Handle2%L)
+ GEMDOS (R%L,65, HIGH(F_Name%L), LOW(F_Name%L))
+ IF R%L=-36 THEN
+    FOR I%L=6 TO 32: GEMDOS (,62,I%L): NEXT
+    GEMDOS (R%L,65, HIGH(F_Name%L), LOW(F_Name%L))
+ ENDIF Gemdos_Tst(R%L)
+ NAME F$+".tmp" AS F$+".prg"
+ END ' --------------------------------------------------------------------------------------------------
+ DEF PROC Getreq(X$)
+    P%L= MIN( INSTR( MIRROR$(X$)+"\","\"), INSTR( MIRROR$(X$)+":",":"))
+    IF INSTR( LEN(X$)-P%L+2,X$,".")=0 THEN X$=X$+".PRG"
+    FOR I%L=1 TO LEN(X$): POKE Mem%L+I%L-1, ASC( MID$(X$,I%L)): NEXT : POKE Mem%L+I%L-1,0
+    F_Open(Mem%L,0,Handle%L)
+    F_Read(Handle%L,28,Mem%L)
+    F_Seek(Handle%L, LPEEK(Mem%L+2),1)
+    F_Read(Handle%L,$30,Mem%L)
+    F_Seek(Handle%L, LPEEK(Mem%L)+ LPEEK(Mem%L+4)+ LPEEK(Mem%L+8)+ LPEEK(Mem%L+12),1)
+    L%L= LPEEK(Mem%L+$24):F_Read(Handle%L,L%L,Mem%L):F_Close(Handle%L)
+    IF L%L<>40 THEN PRINT "l? ";X$;": Library-Tabelle fehlt.":A$= INPUT$(1): END
+    FOR B%L=0 TO 319: IF BIT(B%L AND 7, PEEK(Mem%L+B%L SHR 3)) THEN Req(B%L) ENDIF NEXT
+ RETURN
+ DEF PROC Dashtst2
+    IF LEFT$( RIGHT$(F$,5),2)=" -" THEN
+       A%L= VAL( RIGHT$(F$,3))
+       IF A%L THEN Upto%L=A%L:F$= LEFT$(F$, LEN(F$)-4):Kill_Sp(F$)
+    ENDIF
+ RETURN
+ DEF PROC Dashtst1
+    IF LEFT$( RIGHT$(F$,5),2)=" -" THEN
+       IF INSTR("jJnN", LEFT$( RIGHT$(F$,3),1))=0 THEN GOTO Nix
+       IF INSTR("jJnN", LEFT$( RIGHT$(F$,2),1))=0 THEN GOTO Nix
+       IF INSTR("jJnN", LEFT$( RIGHT$(F$,1),1))=0 THEN GOTO Nix
+       Req$= RIGHT$(F$,3):F$= LEFT$(F$, LEN(F$)-4)
+       Kill_Sp(F$)
+    ENDIF
+   -Nix
+ RETURN
+ DEF PROC Kill_Sp(R X$)
+    WHILE RIGHT$(X$,1)=" " OR RIGHT$(X$,1)="	":X$= LEFT$(X$, LEN(X$)-1): WEND
+    WHILE LEFT$(X$,1)=" " OR LEFT$(X$,1)="	":X$= MID$(X$,2): WEND
+ RETURN
+ DEF PROC Select(X%L,X$)
+    IF Req%L(X%L)=0 THEN
+      -Select
+       A$="": PRINT TAB (10);X$;"e";: INPUT A$ USING "U+J+Nsb",Taste%L,1: PRINT "f";
+       IF (Taste%L SHR 16 AND 255)=$62 THEN Help_I: ON X%L-320 GOSUB Help1,Help2,Help3:Help_O: GOTO Select
+       IF A$<>"J" AND A$<>"N" THEN GOTO Select
+       IF A$="J" THEN Req(X%L)
+       PRINT
+    ENDIF
+ RETURN
+ DEF PROC Help_I: BITBLT 0,0,640,400 TO Mem%L: PRINT "jEe";: RETURN
+ DEF PROC Help_O:A$= INPUT$(1): PRINT "fk";: BITBLT Mem%L TO 0,0,640,400: RETURN
+-Help1
+ PRINT "Wollen Sie es in Ihrem Programm erlauben, daû man mit [CTRL]-[C]"
+ PRINT "das gesamte Programm unterbrechen kann? Wenn ja, so geben Sie hier"
+ PRINT "'J' ein.": PRINT
+ PRINT "P.S.: Im Batch-Betrieb kann man diese Fragen umgehen:"
+ PRINT "CUTLIB GEMDEMO -NJJ"
+ RETURN
+-Help3
+ PRINT "Wenn Sie auf die zusÑtzlichen Features der OMIKRON.BASIC-Zeichenausgabe"
+ PRINT "verzichten kînnen, So geben Sie bitte 'N' ein."
+ PRINT "Die zusÑtzlichen Features sind z.B. das Setzen von Rahmen; Zeichen"
+ PRINT "einfÅgen/lîschen; das Verbinden von Zeilen im SCREEN 0; die Abfrage von"
+ PRINT "CSRLIN und POS(0); HCOPY TEXT."
+ RETURN
+-Help2
+ PRINT "Wenn Sie auf die zusÑtzlichen Features der OMIKRON.BASIC-Zeicheneingabe"
+ PRINT "verzichten kînnen, So geben Sie bitte 'N' ein."
+ PRINT "Die zusÑtzlichen Features sind z.B. ON HELP GOSUB; OPEN 'K'; CTRL-C;"
+ PRINT "Lîschen des Buffers mit [Alternate]-[Control]; KEY n=."
+ RETURN
+ DEF PROC Gemdos_Tst(X%L): IF X%L<0 THEN F_Close: ERROR 57-X%L*256 ENDIF RETURN
+ DEF PROC F_Create(N%L,R H%L): GEMDOS (H%L,60, HIGH(N%L), LOW(N%L),0):Gemdos_Tst(H%L): RETURN
+ DEF PROC F_Open(N%L,M%L,R H%L): GEMDOS (H%L,61, HIGH(N%L), LOW(N%L),M%L):Gemdos_Tst(H%L): RETURN
+ DEF PROC F_Seek(H%L,R P%L,M%L): GEMDOS (P%L,66, HIGH(P%L), LOW(P%L),H%L,M%L):Gemdos_Tst(P%L): RETURN
+ DEF PROC F_Read(H%L,R N%L,P%L): GEMDOS (N%L,63,H%L, HIGH(N%L), LOW(N%L), HIGH(P%L), LOW(P%L)):Gemdos_Tst(N%L): RETURN
+ DEF PROC F_Write(H%L,R N%L,P%L): GEMDOS (N%L,64,H%L, HIGH(N%L), LOW(N%L), HIGH(P%L), LOW(P%L)):Gemdos_Tst(N%L): RETURN
+ DEF PROC F_Close(R H%L): LOCAL R%L: GEMDOS (R%L,62,H%L):Gemdos_Tst(R%L):H%L=0: RETURN
+ DEF PROC F_Closea(R H%L): IF H%L THEN GEMDOS (,62,H%L):H%L=0 ENDIF RETURN
+ DEF PROC F_Close:F_Closea(Handle%L):F_Closea(Handle2%L): RETURN
+ DEF PROC Req(X%L): LOCAL I%L
+    IF Req%L(X%L)=0 THEN
+       Req%L(X%L)=1
+       FOR I%L=Reqp%L(X%L) TO Reqp%L(X%L+1)-2
+          IF Req%L(Req%(I%L))=0 THEN Req(Req%(I%L))
+       NEXT I%L
+    ENDIF
+ RETURN

@@ -9,6 +9,8 @@
 ; (-Fbin: the program header is written in the source, the library being marked as needing
 ; no relocation by GEMDOS (the word $ffff ending its header), which -Ftos does not write.)
 ;
+; BASLIB.REL and BASLIB.REQ (BASLIB_REL.S, BASLIB_REQ.S) are the tables CUTLIB cuts it with.
+;
 ; Names and descriptions of internal routines carried from the routines whose code matches in: 3.05 (581).
 ;
 ; The library starts with lea -2(pc),a6 and a bra.w over the code that moves everything from a5_base on up by
@@ -173,6 +175,7 @@ start:
 ;------------------------------------------------------------------------------
 ; Library entry (start+4): normally branches straight to the init (loc_0066e). The code behind it moves
 ; the library image up by $1380 bytes and clears the $1380-byte a5 variable area, then also enters the init.
+; Piece $146 of the library (needs mod_1d5)
 ;------------------------------------------------------------------------------
 entry_relocate_bss:
 	bra.w	lib_init
@@ -235,132 +238,695 @@ chain_pexec_exit:
 	trap	#1                              ; GEMDOS, Pterm0
 	illegal
 
+;------------------------------------------------------------------------------
 ; Replacement VBL interrupt handler (installed at $70): bumps _frclock, honours vblsem, saves all registers
 ; and sets a5; falls into the sprite draw, cursor blink, floppy check, VBL queue and screen dump parts.
+; Piece $145 of the library (needs mod_155)
+;------------------------------------------------------------------------------
 vbl_handler:
-	dc.w	$52b8,$0466,$5378,$0452,$6b00,$059e,$48e7,$fffe
-	dc.w	$4bfa,$78c0
+	addq.l	#1,$466.w                       ; _frclock
+	subq.w	#1,$452.w                       ; vblsem
+	bmi.w	vbl_exit
+	movem.l	d0-d7/a0-a6,-(sp)
+	lea	a5_base(pc),a5
 
+;------------------------------------------------------------------------------
 ; VBL part: redraws the 8 software sprites (SPRITE) held in the table $110..$1d0(a5) ($18 bytes each):
 ; first restores the saved background of the sprites to move, then saves the background and draws each
 ; sprite (16x16 or 32x32, per resolution) with its mask and colour planes.
+; Piece $144 of the library (needs mod_145, mod_143)
+;------------------------------------------------------------------------------
 vbl_draw_sprites:
-	dc.w	$4ded,$01d0,$7a07,$2266,$2066,$3e26,$660e,$9cfc
-	dc.w	$000e,$51cd,$fff2,$7a07,$6000
-	dc.b	$01
-	dc.b	'(BVUGn<g'
-	dc.b	$04,$78,$01,$60,$02,$78,$03,$7c,$48,$dc,$46,$20,$d9,$20,$d9,$20
-	dc.b	$d9,$20,$d9,$d1,$c6,$20,$d9,$20,$d9,$20,$d9,$20,$d9,$d1,$c6,$20
-	dc.b	$d9,$20,$d9,$20,$d9,$20,$d9,$d1,$c6,$20,$d9,$20,$d9,$20,$d9,$20
-	dc.b	$d9,$d1,$c6,$51,$cc,$ff,$d6,$60,$00,$00,$d6,$55,$47,$6e,$54,$67
-	dc.b	$26,$78,$01,$7c,$4c,$dc,$46,$20,$d9,$20,$d9,$d1,$c6,$20,$d9,$20
-	dc.b	$d9,$d1,$c6,$20,$d9,$20,$d9,$d1,$c6,$20,$d9,$20,$d9,$d1,$c6,$51
-	dc.b	$cc,$ff,$e6,$60,$00,$00,$aa,$78,$03,$7c,$4a,$dc,$46,$20,$d9,$20
-	dc.b	$d9,$20,$d9,$d1,$c6,$20,$d9,$20,$d9,$20,$d9,$d1,$c6,$20,$d9,$20
-	dc.b	$d9,$20,$d9,$d1,$c6,$20,$d9,$20,$d9,$20,$d9,$d1,$c6,$51,$cc,$ff
-	dc.b	$de,$60,$7c,$55,$47,$67,$40,$20,$99,$21,$59,$00,$50,$21,$59,$00
-	dc.b	$a0,$21,$59,$00,$f0,$21,$59,$01,$40,$21,$59,$01,$90,$21,$59,$01
-	dc.b	$e0,$21,$59,$02,$30,$21,$59,$02,$80,$21,$59,$02,$d0,$21,$59,$03
-	dc.b	$20,$21,$59,$03,$70,$21,$59,$03,$c0,$21,$59,$04,$10,$21,$59,$04
-	dc.b	$60,$21,$59,$04,$b0,$60,$38,$78,$03,$7c,$4a,$20,$d9,$30,$d9,$d1
-	dc.b	$c6,$20,$d9,$30,$d9,$d1,$c6,$20,$d9,$30,$d9,$d1,$c6,$20,$d9,$30
-	dc.b	$d9,$d1,$c6,$20,$d9,$30,$d9,$d1,$c6,$20,$d9,$30,$d9,$d1,$c6,$20
-	dc.b	$d9,$30,$d9,$d1,$c6,$20,$d9,$30,$d9,$d1,$c6,$51,$cc,$ff,$ce,$9c
-	dc.b	$fc,$00,$0e,$51,$cd,$fe,$ce,$7a,$07,$60,$04,$dc,$fc,$00,$16,$3e
-	dc.b	$1e,$56,$cd,$ff,$f8,$67,$00,$03,$42,$1c,$16,$20,$5e,$24,$5e,$34
-	dc.b	$1e,$36,$1e,$b5,$43,$46,$42,$3c,$c7,$2c,$c8
-	dc.b	'"^UGn',0
-	dc.w	$0180,$3f05,$e24b,$9944,$4844,$e24b,$9944,$e24b
-	dc.w	$9140,$4840,$e24b,$9140,$2840,$e24a,$9743,$4843
-	dc.w	$e24a,$9743,$e24a,$9140,$4840,$e24a
-	dc.b	$91
-	dc.b	'@&@JGg',0
-	dc.w	$00a8,$4406,$0606,$0018,$7e07,$7200,$121a,$eda1
-	dc.w	$7400,$141a,$eda2,$2010,$22c0,$2a01,$4841,$3a01
-	dc.w	$8085,$ca83,$bb80,$2a02,$4842,$3a02,$ca84,$bb80
-	dc.w	$20c0,$c78b,$c98c,$2010,$22c0,$2a01,$4845,$3a01
-	dc.w	$8085,$ca83,$bb80,$2a02,$4845,$3a02,$ca84,$bb80
-	dc.w	$20c0,$c78b,$c98c,$2010,$22c0,$2a01,$4841,$3a01
-	dc.w	$8085,$ca83,$bb80,$2a02,$4842,$3a02,$ca84,$bb80
-	dc.w	$20c0,$c78b,$c98c,$2010,$22c0,$2a01,$4845,$3a01
-	dc.w	$8085,$ca83,$bb80,$2a02,$4845,$3a02,$ca84,$bb80
-	dc.w	$20c0,$c78b,$c98c,$d0fc,$0090,$51cf,$ff6e,$3a1f
-	dc.w	$51cd,$ff08,$6000,$024e,$7e0f,$7200,$321a,$4841
-	dc.w	$eca9,$7400,$341a,$4842,$ecaa,$2010,$22c0,$2a01
-	dc.w	$4841,$3a01,$8085,$ca83,$bb80,$2a02,$4842,$3a02
-	dc.w	$ca84,$bb80,$20c0,$c78b,$c98c,$2010,$22c0,$2a01
-	dc.w	$4845,$3a01,$8085,$ca83,$bb80,$2a02,$4845,$3a02
-	dc.w	$ca84,$bb80,$20c0,$c78b,$c98c,$2010,$22c0,$2a01
-	dc.w	$4841,$3a01,$8085,$ca83,$bb80,$2a02,$4842,$3a02
-	dc.w	$ca84,$bb80,$20c0,$c78b,$c98c,$2010,$22c0,$2a01
-	dc.w	$4845,$3a01,$8085,$ca83,$bb80,$2a02,$4845,$3a02
-	dc.w	$ca84,$bb80,$20c0,$c78b,$c98c,$d0fc,$0090,$51cf
-	dc.w	$ff6a,$3a1f,$51cd,$fe64,$6000,$01aa,$5547,$6e00
-	dc.w	$00fc,$3f05,$e24b,$9944,$4844,$e24b,$9944,$e24a
-	dc.w	$9743,$4843,$e24a,$9743,$4a47,$675c,$7e07,$7200
-	dc.w	$321a,$4841,$eca9,$7400,$341a,$4842,$ecaa,$2010
-	dc.w	$22c0,$2a01,$4841,$3a01,$8085,$ca83,$bb80,$2a02
-	dc.w	$4842,$3a02,$ca84,$bb80,$20c0,$2010,$22c0,$2a01
-	dc.w	$4841,$3a01,$8085,$ca83,$bb80,$2a02,$4842,$3a02
-	dc.w	$ca84,$bb80,$20c0,$d0fc,$0098,$51cf,$ffb2,$3a1f
-	dc.w	$51cd,$fde8,$6000,$012e,$7e0f,$221a,$eca9,$241a
-	dc.w	$ecaa,$2010,$22c0,$2a01,$4841,$3a01,$8085,$ca83
-	dc.w	$bb80,$2a02,$4842,$3a02,$ca84,$bb80,$20c0,$2010
-	dc.w	$22c0,$2a01,$4841,$3a01,$8085,$ca83,$bb80,$2a02
-	dc.w	$4842,$3a02,$ca84,$bb80,$20c0,$7200,$322a,$fffa
-	dc.w	$4841,$eca9,$7400,$342a,$fffe,$4842,$ecaa,$2010
-	dc.w	$22c0,$2a01,$4845,$3a01,$8085,$ca83,$bb80,$2a02
-	dc.w	$4845,$3a02,$ca84,$bb80,$20c0,$d0fc,$0094,$51cf
-	dc.w	$ff8a,$3a1f,$51cd,$fd64,$6000,$00aa,$e24b,$9984
-	dc.w	$e24a,$9783,$5547,$6752,$4406,$0606,$0010,$7e07
-	dc.w	$7200,$321a,$eda1,$7400,$341a,$eda2,$2010,$22c0
-	dc.w	$8081,$c283,$b380,$c484,$b580,$2080,$7200,$321a
-	dc.w	$eda1,$7400,$341a,$eda2,$2028,$0050,$22c0,$8081
-	dc.w	$c283,$b380,$c484,$b580,$2140,$0050,$d0fc,$00a0
-	dc.w	$51cf,$ffbe,$51cd,$fd04,$604a,$7e1f,$221a,$eca9
-	dc.w	$241a,$ecaa,$2010,$22c0,$8081,$c283,$b380,$c484
-	dc.w	$b580,$20c0,$7200,$322a,$fffa,$4841,$eca9,$7400
-	dc.w	$342a,$fffe,$4842,$ecaa,$3010,$32c0,$8041,$c243
-	dc.w	$b340,$c444,$b540,$30c0,$d0fc,$004a,$51cf,$ffbe
-	dc.w	$51cd,$fcb8
+	lea	channel_table(a5),a6
+	moveq	#7,d5
+.l000a6:
+	movea.l	-(a6),a1
+	movea.l	-(a6),a0
+	move.w	-(a6),d7
+	bne.s	.l000bc
+	suba.w	#$e,a6
+	dbra	d5,.l000a6
+	moveq	#7,d5
+	bra.w	.l001e2
+.l000bc:
+	clr.w	(a6)
+	subq.w	#2,d7
+	bgt.s	.l000fe
+	beq.s	.l000c8
+	moveq	#1,d4
+	bra.s	.l000ca
+.l000c8:
+	moveq	#3,d4
+.l000ca:
+	moveq	#72,d6
+	add.w	d6,d6
+.l000ce:
+	move.l	(a1)+,(a0)+
+	move.l	(a1)+,(a0)+
+	move.l	(a1)+,(a0)+
+	move.l	(a1)+,(a0)+
+	adda.l	d6,a0
+	move.l	(a1)+,(a0)+
+	move.l	(a1)+,(a0)+
+	move.l	(a1)+,(a0)+
+	move.l	(a1)+,(a0)+
+	adda.l	d6,a0
+	move.l	(a1)+,(a0)+
+	move.l	(a1)+,(a0)+
+	move.l	(a1)+,(a0)+
+	move.l	(a1)+,(a0)+
+	adda.l	d6,a0
+	move.l	(a1)+,(a0)+
+	move.l	(a1)+,(a0)+
+	move.l	(a1)+,(a0)+
+	move.l	(a1)+,(a0)+
+	adda.l	d6,a0
+	dbra	d4,.l000ce
+	bra.w	.l001d2
+.l000fe:
+	subq.w	#2,d7
+	bgt.s	.l00156
+	beq.s	.l0012a
+	moveq	#1,d4
+	moveq	#76,d6
+	add.w	d6,d6
+.l0010a:
+	move.l	(a1)+,(a0)+
+	move.l	(a1)+,(a0)+
+	adda.l	d6,a0
+	move.l	(a1)+,(a0)+
+	move.l	(a1)+,(a0)+
+	adda.l	d6,a0
+	move.l	(a1)+,(a0)+
+	move.l	(a1)+,(a0)+
+	adda.l	d6,a0
+	move.l	(a1)+,(a0)+
+	move.l	(a1)+,(a0)+
+	adda.l	d6,a0
+	dbra	d4,.l0010a
+	bra.w	.l001d2
+.l0012a:
+	moveq	#3,d4
+	moveq	#74,d6
+	add.w	d6,d6
+.l00130:
+	move.l	(a1)+,(a0)+
+	move.l	(a1)+,(a0)+
+	move.l	(a1)+,(a0)+
+	adda.l	d6,a0
+	move.l	(a1)+,(a0)+
+	move.l	(a1)+,(a0)+
+	move.l	(a1)+,(a0)+
+	adda.l	d6,a0
+	move.l	(a1)+,(a0)+
+	move.l	(a1)+,(a0)+
+	move.l	(a1)+,(a0)+
+	adda.l	d6,a0
+	move.l	(a1)+,(a0)+
+	move.l	(a1)+,(a0)+
+	move.l	(a1)+,(a0)+
+	adda.l	d6,a0
+	dbra	d4,.l00130
+	bra.s	.l001d2
+.l00156:
+	subq.w	#2,d7
+	beq.s	.l0019a
+	move.l	(a1)+,(a0)
+	move.l	(a1)+,$50(a0)
+	move.l	(a1)+,$a0(a0)
+	move.l	(a1)+,$f0(a0)
+	move.l	(a1)+,$140(a0)
+	move.l	(a1)+,$190(a0)
+	move.l	(a1)+,$1e0(a0)
+	move.l	(a1)+,$230(a0)
+	move.l	(a1)+,$280(a0)
+	move.l	(a1)+,$2d0(a0)
+	move.l	(a1)+,$320(a0)
+	move.l	(a1)+,$370(a0)
+	move.l	(a1)+,$3c0(a0)
+	move.l	(a1)+,$410(a0)
+	move.l	(a1)+,$460(a0)
+	move.l	(a1)+,$4b0(a0)
+	bra.s	.l001d2
+.l0019a:
+	moveq	#3,d4
+	moveq	#74,d6
+.l0019e:
+	move.l	(a1)+,(a0)+
+	move.w	(a1)+,(a0)+
+	adda.l	d6,a0
+	move.l	(a1)+,(a0)+
+	move.w	(a1)+,(a0)+
+	adda.l	d6,a0
+	move.l	(a1)+,(a0)+
+	move.w	(a1)+,(a0)+
+	adda.l	d6,a0
+	move.l	(a1)+,(a0)+
+	move.w	(a1)+,(a0)+
+	adda.l	d6,a0
+	move.l	(a1)+,(a0)+
+	move.w	(a1)+,(a0)+
+	adda.l	d6,a0
+	move.l	(a1)+,(a0)+
+	move.w	(a1)+,(a0)+
+	adda.l	d6,a0
+	move.l	(a1)+,(a0)+
+	move.w	(a1)+,(a0)+
+	adda.l	d6,a0
+	move.l	(a1)+,(a0)+
+	move.w	(a1)+,(a0)+
+	adda.l	d6,a0
+	dbra	d4,.l0019e
+.l001d2:
+	suba.w	#$e,a6
+	dbra	d5,.l000a6
+	moveq	#7,d5
+	bra.s	.l001e2
+.l001de:
+	adda.w	#$16,a6
+.l001e2:
+	move.w	(a6)+,d7
+	dbne	d5,.l001de
+	beq.w	vbl_bump_vbclock
+	move.b	(a6),d6
+	movea.l	(a6)+,a0
+	movea.l	(a6)+,a2
+	move.w	(a6)+,d2
+	move.w	(a6)+,d3
+	eor.w	d2,d3
+	not.w	d2
+	move.w	d7,(a6)+
+	move.l	a0,(a6)+
+	movea.l	(a6)+,a1
+	subq.w	#2,d7
+	bgt.w	.l00384
+	move.w	d5,-(sp)
+	lsr.w	#1,d3
+	subx.w	d4,d4
+	swap	d4
+	lsr.w	#1,d3
+	subx.w	d4,d4
+	lsr.w	#1,d3
+	subx.w	d0,d0
+	swap	d0
+	lsr.w	#1,d3
+	subx.w	d0,d0
+	movea.l	d0,a4
+	lsr.w	#1,d2
+	subx.w	d3,d3
+	swap	d3
+	lsr.w	#1,d2
+	subx.w	d3,d3
+	lsr.w	#1,d2
+	subx.w	d0,d0
+	swap	d0
+	lsr.w	#1,d2
+	subx.w	d0,d0
+	movea.l	d0,a3
+	tst.w	d7
+	beq.w	.l002e0
+	neg.b	d6
+	addi.b	#$18,d6
+	moveq	#7,d7
+.l00242:
+	moveq	#0,d1
+	move.b	(a2)+,d1
+	asl.l	d6,d1
+	moveq	#0,d2
+	move.b	(a2)+,d2
+	asl.l	d6,d2
+	move.l	(a0),d0
+	move.l	d0,(a1)+
+	move.l	d1,d5
+	swap	d1
+	move.w	d1,d5
+	or.l	d5,d0
+	and.l	d3,d5
+	eor.l	d5,d0
+	move.l	d2,d5
+	swap	d2
+	move.w	d2,d5
+	and.l	d4,d5
+	eor.l	d5,d0
+	move.l	d0,(a0)+
+	exg	d3,a3
+	exg	d4,a4
+	move.l	(a0),d0
+	move.l	d0,(a1)+
+	move.l	d1,d5
+	swap	d5
+	move.w	d1,d5
+	or.l	d5,d0
+	and.l	d3,d5
+	eor.l	d5,d0
+	move.l	d2,d5
+	swap	d5
+	move.w	d2,d5
+	and.l	d4,d5
+	eor.l	d5,d0
+	move.l	d0,(a0)+
+	exg	d3,a3
+	exg	d4,a4
+	move.l	(a0),d0
+	move.l	d0,(a1)+
+	move.l	d1,d5
+	swap	d1
+	move.w	d1,d5
+	or.l	d5,d0
+	and.l	d3,d5
+	eor.l	d5,d0
+	move.l	d2,d5
+	swap	d2
+	move.w	d2,d5
+	and.l	d4,d5
+	eor.l	d5,d0
+	move.l	d0,(a0)+
+	exg	d3,a3
+	exg	d4,a4
+	move.l	(a0),d0
+	move.l	d0,(a1)+
+	move.l	d1,d5
+	swap	d5
+	move.w	d1,d5
+	or.l	d5,d0
+	and.l	d3,d5
+	eor.l	d5,d0
+	move.l	d2,d5
+	swap	d5
+	move.w	d2,d5
+	and.l	d4,d5
+	eor.l	d5,d0
+	move.l	d0,(a0)+
+	exg	d3,a3
+	exg	d4,a4
+	adda.w	#$90,a0
+	dbra	d7,.l00242
+	move.w	(sp)+,d5
+	dbra	d5,.l001e2
+	bra.w	vbl_bump_vbclock
+.l002e0:
+	moveq	#15,d7
+.l002e2:
+	moveq	#0,d1
+	move.w	(a2)+,d1
+	swap	d1
+	lsr.l	d6,d1
+	moveq	#0,d2
+	move.w	(a2)+,d2
+	swap	d2
+	lsr.l	d6,d2
+	move.l	(a0),d0
+	move.l	d0,(a1)+
+	move.l	d1,d5
+	swap	d1
+	move.w	d1,d5
+	or.l	d5,d0
+	and.l	d3,d5
+	eor.l	d5,d0
+	move.l	d2,d5
+	swap	d2
+	move.w	d2,d5
+	and.l	d4,d5
+	eor.l	d5,d0
+	move.l	d0,(a0)+
+	exg	d3,a3
+	exg	d4,a4
+	move.l	(a0),d0
+	move.l	d0,(a1)+
+	move.l	d1,d5
+	swap	d5
+	move.w	d1,d5
+	or.l	d5,d0
+	and.l	d3,d5
+	eor.l	d5,d0
+	move.l	d2,d5
+	swap	d5
+	move.w	d2,d5
+	and.l	d4,d5
+	eor.l	d5,d0
+	move.l	d0,(a0)+
+	exg	d3,a3
+	exg	d4,a4
+	move.l	(a0),d0
+	move.l	d0,(a1)+
+	move.l	d1,d5
+	swap	d1
+	move.w	d1,d5
+	or.l	d5,d0
+	and.l	d3,d5
+	eor.l	d5,d0
+	move.l	d2,d5
+	swap	d2
+	move.w	d2,d5
+	and.l	d4,d5
+	eor.l	d5,d0
+	move.l	d0,(a0)+
+	exg	d3,a3
+	exg	d4,a4
+	move.l	(a0),d0
+	move.l	d0,(a1)+
+	move.l	d1,d5
+	swap	d5
+	move.w	d1,d5
+	or.l	d5,d0
+	and.l	d3,d5
+	eor.l	d5,d0
+	move.l	d2,d5
+	swap	d5
+	move.w	d2,d5
+	and.l	d4,d5
+	eor.l	d5,d0
+	move.l	d0,(a0)+
+	exg	d3,a3
+	exg	d4,a4
+	adda.w	#$90,a0
+	dbra	d7,.l002e2
+	move.w	(sp)+,d5
+	dbra	d5,.l001e2
+	bra.w	vbl_bump_vbclock
+.l00384:
+	subq.w	#2,d7
+	bgt.w	.l00484
+	move.w	d5,-(sp)
+	lsr.w	#1,d3
+	subx.w	d4,d4
+	swap	d4
+	lsr.w	#1,d3
+	subx.w	d4,d4
+	lsr.w	#1,d2
+	subx.w	d3,d3
+	swap	d3
+	lsr.w	#1,d2
+	subx.w	d3,d3
+	tst.w	d7
+	beq.s	.l00400
+	moveq	#7,d7
+.l003a6:
+	moveq	#0,d1
+	move.w	(a2)+,d1
+	swap	d1
+	lsr.l	d6,d1
+	moveq	#0,d2
+	move.w	(a2)+,d2
+	swap	d2
+	lsr.l	d6,d2
+	move.l	(a0),d0
+	move.l	d0,(a1)+
+	move.l	d1,d5
+	swap	d1
+	move.w	d1,d5
+	or.l	d5,d0
+	and.l	d3,d5
+	eor.l	d5,d0
+	move.l	d2,d5
+	swap	d2
+	move.w	d2,d5
+	and.l	d4,d5
+	eor.l	d5,d0
+	move.l	d0,(a0)+
+	move.l	(a0),d0
+	move.l	d0,(a1)+
+	move.l	d1,d5
+	swap	d1
+	move.w	d1,d5
+	or.l	d5,d0
+	and.l	d3,d5
+	eor.l	d5,d0
+	move.l	d2,d5
+	swap	d2
+	move.w	d2,d5
+	and.l	d4,d5
+	eor.l	d5,d0
+	move.l	d0,(a0)+
+	adda.w	#$98,a0
+	dbra	d7,.l003a6
+	move.w	(sp)+,d5
+	dbra	d5,.l001e2
+	bra.w	vbl_bump_vbclock
+.l00400:
+	moveq	#15,d7
+.l00402:
+	move.l	(a2)+,d1
+	lsr.l	d6,d1
+	move.l	(a2)+,d2
+	lsr.l	d6,d2
+	move.l	(a0),d0
+	move.l	d0,(a1)+
+	move.l	d1,d5
+	swap	d1
+	move.w	d1,d5
+	or.l	d5,d0
+	and.l	d3,d5
+	eor.l	d5,d0
+	move.l	d2,d5
+	swap	d2
+	move.w	d2,d5
+	and.l	d4,d5
+	eor.l	d5,d0
+	move.l	d0,(a0)+
+	move.l	(a0),d0
+	move.l	d0,(a1)+
+	move.l	d1,d5
+	swap	d1
+	move.w	d1,d5
+	or.l	d5,d0
+	and.l	d3,d5
+	eor.l	d5,d0
+	move.l	d2,d5
+	swap	d2
+	move.w	d2,d5
+	and.l	d4,d5
+	eor.l	d5,d0
+	move.l	d0,(a0)+
+	moveq	#0,d1
+	move.w	-$6(a2),d1
+	swap	d1
+	lsr.l	d6,d1
+	moveq	#0,d2
+	move.w	-$2(a2),d2
+	swap	d2
+	lsr.l	d6,d2
+	move.l	(a0),d0
+	move.l	d0,(a1)+
+	move.l	d1,d5
+	swap	d5
+	move.w	d1,d5
+	or.l	d5,d0
+	and.l	d3,d5
+	eor.l	d5,d0
+	move.l	d2,d5
+	swap	d5
+	move.w	d2,d5
+	and.l	d4,d5
+	eor.l	d5,d0
+	move.l	d0,(a0)+
+	adda.w	#$94,a0
+	dbra	d7,.l00402
+	move.w	(sp)+,d5
+	dbra	d5,.l001e2
+	bra.w	vbl_bump_vbclock
+.l00484:
+	lsr.w	#1,d3
+	subx.l	d4,d4
+	lsr.w	#1,d2
+	subx.l	d3,d3
+	subq.w	#2,d7
+	beq.s	.l004e2
+	neg.b	d6
+	addi.b	#$10,d6
+	moveq	#7,d7
+.l00498:
+	moveq	#0,d1
+	move.w	(a2)+,d1
+	asl.l	d6,d1
+	moveq	#0,d2
+	move.w	(a2)+,d2
+	asl.l	d6,d2
+	move.l	(a0),d0
+	move.l	d0,(a1)+
+	or.l	d1,d0
+	and.l	d3,d1
+	eor.l	d1,d0
+	and.l	d4,d2
+	eor.l	d2,d0
+	move.l	d0,(a0)
+	moveq	#0,d1
+	move.w	(a2)+,d1
+	asl.l	d6,d1
+	moveq	#0,d2
+	move.w	(a2)+,d2
+	asl.l	d6,d2
+	move.l	$50(a0),d0
+	move.l	d0,(a1)+
+	or.l	d1,d0
+	and.l	d3,d1
+	eor.l	d1,d0
+	and.l	d4,d2
+	eor.l	d2,d0
+	move.l	d0,$50(a0)
+	adda.w	#$a0,a0
+	dbra	d7,.l00498
+	dbra	d5,.l001e2
+	bra.s	vbl_bump_vbclock
+.l004e2:
+	moveq	#31,d7
+.l004e4:
+	move.l	(a2)+,d1
+	lsr.l	d6,d1
+	move.l	(a2)+,d2
+	lsr.l	d6,d2
+	move.l	(a0),d0
+	move.l	d0,(a1)+
+	or.l	d1,d0
+	and.l	d3,d1
+	eor.l	d1,d0
+	and.l	d4,d2
+	eor.l	d2,d0
+	move.l	d0,(a0)+
+	moveq	#0,d1
+	move.w	-$6(a2),d1
+	swap	d1
+	lsr.l	d6,d1
+	moveq	#0,d2
+	move.w	-$2(a2),d2
+	swap	d2
+	lsr.l	d6,d2
+	move.w	(a0),d0
+	move.w	d0,(a1)+
+	or.w	d1,d0
+	and.w	d3,d1
+	eor.w	d1,d0
+	and.w	d4,d2
+	eor.w	d2,d0
+	move.w	d0,(a0)+
+	adda.w	#$4a,a0
+	dbra	d7,.l004e4
+	dbra	d5,.l001e2
 
+;------------------------------------------------------------------------------
 ; VBL part: increments _vbclock.
+;------------------------------------------------------------------------------
 vbl_bump_vbclock:
-	dc.w	$52b8,$0462
+	addq.l	#1,$462.w                       ; _vbclock
 
+;------------------------------------------------------------------------------
 ; VBL part: text cursor blink; counts down the blink counter in the current window record ($1024(a5)) and
 ; toggles the cursor (mod_143_part12) when it expires.
+; Piece $143 of the library (needs mod_145, mod_152, rt_hcopy_text, mod_1e9, mod_1ff)
+;------------------------------------------------------------------------------
 vbl_cursor_blink:
-	dc.w	$41ed,$1024,$2658,$1210,$5310,$5201,$6710,$0c01
-	dc.w	$00d3,$670a,$0c01,$00bc,$660e,$4210,$600a,$3a13
-	dc.w	$3c2b,$0002,$6100,$2428
+	lea	cur_window(a5),a0
+	movea.l	(a0)+,a3
+	move.b	(a0),d1
+	subq.b	#1,(a0)
+	addq.b	#1,d1
+	beq.s	.l0054e
+	cmpi.b	#$d3,d1
+	beq.s	.l0054e
+	cmpi.b	#$bc,d1
+	bne.s	vbl_floppy_check
+	clr.b	(a0)
+	bra.s	vbl_floppy_check
+.l0054e:
+	move.w	(a3),d5
+	move.w	2(a3),d6
+	bsr.w	cursor_toggle_stub
 
+;------------------------------------------------------------------------------
 ; VBL part (as the TOS VBL): every 8th frame samples the write-protect state of the floppy drives via the PSG
 ; and FDC (table at $f6(a5)), deselects the drives when the motor is off; then runs the _vblqueue routines,
 ; does the ALT-HELP screen dump (_dumpflg) and restores the registers.
+;------------------------------------------------------------------------------
 vbl_floppy_check:
-	dc.w	$266d,$00f6,$50eb,$000c,$4a78,$043e,$6600,$0092
-	dc.w	$3038,$0468,$0240,$0007,$664a,$3038,$0468,$e648
-	dc.w	$0240,$0001,$43f3,$0000,$b078,$04a6,$6502,$4240
-	dc.w	$5240,$d040,$0a40,$0007,$40e7,$007c,$0700,$11fc
-	dc.w	$000e,$8800,$1238,$8800,$3401,$0242,$00f8,$8440
-	dc.w	$11c2,$8802,$3038,$8604,$0800,$0006,$56d1,$11c1
-	dc.w	$8802,$46df,$4a6b,$000e,$662c,$7414,$51ca,$fffe
-	dc.w	$3038,$8604,$7414,$51ca,$fffe,$7407,$0500,$6616
-	dc.w	$11fc,$000e,$8800,$1238,$8800,$8242,$11c1,$8802
-	dc.w	$377c,$0001,$000e,$3013,$816b,$0002,$426b,$000c
-	dc.w	$3038,$0454,$2078,$0456,$6010,$2218,$670c,$2241 ; run the _vblqueue
-	dc.w	$48e7,$8080,$4e91,$4cdf,$0101,$51c8,$ffee,$4a78
-	dc.w	$04ee,$6614,$702e,$91b8,$04a2,$3f3c,$0014,$4e4e
-	dc.w	$548f,$702e,$d1b8,$04a2,$4cdf,$7fff
+	movea.l	wplatch_ptr(a5),a3
+	st	$c(a3)
+	tst.w	$43e.w                          ; flock, floppy locked: skip the drive checks
+	bne.w	.l005f8
+	move.w	$468.w,d0
+	andi.w	#$7,d0
+	bne.s	.l005bc
+	move.w	$468.w,d0
+	lsr.w	#3,d0
+	andi.w	#$1,d0
+	lea	0(a3,d0.w),a1
+	cmp.w	$4a6.w,d0                       ; _nflops
+	bcs.s	.l00588
+	clr.w	d0
+.l00588:
+	addq.w	#1,d0
+	add.w	d0,d0
+	eori.w	#$7,d0
+	move.w	sr,-(sp)
+	ori.w	#$700,sr
+	move.b	#$e,$ffff8800.w                 ; PSG register select
+	move.b	$ffff8800.w,d1                  ; PSG register select
+	move.w	d1,d2
+	andi.w	#$f8,d2
+	or.w	d0,d2
+	move.b	d2,$ffff8802.w                  ; PSG write data
+	move.w	$ffff8604.w,d0                  ; DMA sector count / FDC access
+	btst	#$6,d0
+	sne	(a1)
+	move.b	d1,$ffff8802.w                  ; PSG write data
+	move.w	(sp)+,sr
+.l005bc:
+	tst.w	$e(a3)
+	bne.s	.l005ee
+	moveq	#20,d2
+.l005c4:
+	dbra	d2,.l005c4
+	move.w	$ffff8604.w,d0                  ; DMA sector count / FDC access
+	moveq	#20,d2
+.l005ce:
+	dbra	d2,.l005ce
+	moveq	#7,d2
+	btst	d2,d0
+	bne.s	.l005ee
+	move.b	#$e,$ffff8800.w                 ; PSG register select
+	move.b	$ffff8800.w,d1                  ; PSG register select
+	or.w	d2,d1
+	move.b	d1,$ffff8802.w                  ; PSG write data
+	move.w	#$1,$e(a3)
+.l005ee:
+	move.w	(a3),d0
+	or.w	d0,2(a3)
+	clr.w	$c(a3)
+.l005f8:
+	move.w	$454.w,d0                       ; nvbls, run the _vblqueue
+	movea.l	$456.w,a0                       ; _vblqueue
+	bra.s	.l00612
+.l00602:
+	move.l	(a0)+,d1
+	beq.s	.l00612
+	movea.l	d1,a1
+	movem.l	d0/a0,-(sp)
+	jsr	(a1)
+	movem.l	(sp)+,d0/a0
+.l00612:
+	dbra	d0,.l00602
+	tst.w	$4ee.w                          ; _dumpflg, ALT-HELP pressed: Scrdmp
+	bne.s	.l00630
+	moveq	#46,d0
+	sub.l	d0,$4a2.w                       ; savptr
+	move.w	#$14,-(sp)
+	trap	#14                             ; Scrdmp
+	addq.l	#2,sp
+	moveq	#46,d0
+	add.l	d0,$4a2.w                       ; savptr
+.l00630:
+	movem.l	(sp)+,d0-d7/a0-a6
 
+;------------------------------------------------------------------------------
 ; VBL exit: releases vblsem and returns from the interrupt.
+;------------------------------------------------------------------------------
 vbl_exit:
-	dc.w	$5278,$0452
+	addq.w	#1,$452.w                       ; vblsem
 
+;------------------------------------------------------------------------------
 ; An empty exception handler (rte).
+;------------------------------------------------------------------------------
 null_rte:
-	dc.w	$4e73
+	rte
 
 ; 'A:\OM-BASIC.INF' (the drive letter is changed to C: at init when a hard disk exists).
 inf_file_name:
@@ -394,6 +960,7 @@ lib_init:
 ; Replacement 200 Hz Timer C interrupt handler ($114): calls the old handler, then, if events are enabled
 ; ($84(a5) >= 0) and the interrupted PC lies inside the program (above the library code, below the ROM),
 ; runs the ON KEY/ON TIMER event handlers at once; otherwise marks them pending and arms the trace hook.
+; Piece $147 of the library (needs mod_14a, mod_148, mod_155)
 ;------------------------------------------------------------------------------
 timer_c_handler:
 	movem.l	d0/a5,-(sp)
@@ -418,6 +985,7 @@ timer_c_after_old:
 
 ;------------------------------------------------------------------------------
 ; Runs the key/mouse/HELP event handlers (mod_149_part5) and the ON TIMER handler (sub_0083c).
+; Piece $149 of the library (needs mod_147, mod_14a, mod_148, mod_155)
 ;------------------------------------------------------------------------------
 run_pending_events:
 	bsr.w	dispatch_key_events
@@ -502,6 +1070,7 @@ acia_after_old:
 ;------------------------------------------------------------------------------
 ; Deferred event check (reached via a trace exception frame): if events are enabled and not traced, saves
 ; the string-temporary pointer, runs the pending event handlers, restores it; returns with rte.
+; Piece $14a of the library
 ;------------------------------------------------------------------------------
 event_check_trace:
 	move.w	sr,-(sp)
@@ -669,6 +1238,7 @@ key_check_break:
 ; Stores a key in the keyboard buffer: CTRL-Q clears and CTRL-S sets the pause flag $33f(a5); the HELP key
 ; only flags ON HELP when a handler exists; other keys are appended at $3a4+$3a0(a5) (ring of 64 longs);
 ; a full buffer goes to mod_14b.
+; Piece $142 of the library (needs mod_149, mod_14b, mod_14a, mod_155)
 ;------------------------------------------------------------------------------
 key_to_buffer:
 	cmpi.b	#$11,d0                         ; CTRL-Q: resume output
@@ -774,7 +1344,11 @@ poll_keyboard_shift_check:
 	move.w	keybuf_head(a5),d0
 	sub.w	keybuf_tail(a5),d0
 	rts
-	dc.w	$2f3c,$0001,$0002,$6100,$2aac,$588f,$4a40,$4e75
+	move.l	#$10002,-(sp)
+	bsr.w	rt_bios
+	addq.l	#4,sp
+	tst.w	d0
+	rts
 
 ;------------------------------------------------------------------------------
 ; Reads one character from the current input channel $2e6(a5): channel 0 waits for a key in the key buffer
@@ -804,7 +1378,10 @@ wait_key_buffer:
 	addq.b	#4,d1
 	move.w	d1,-(a0)
 	rts
-	dc.w	$2f3c,$0002,$0002,$6100,$2a6e,$588f,$4e75
+	move.l	#$20002,-(sp)
+	bsr.w	rt_bios
+	addq.l	#4,sp
+	rts
 
 ;------------------------------------------------------------------------------
 ; Reads one byte from channel d0 (record at $1d0+16*(n-1)(a5)): not open -> ERROR 56, device -> BIOS
@@ -831,6 +1408,7 @@ get_char_from_channel:
 
 ;------------------------------------------------------------------------------
 ; Raises ERROR 62 (Input past end).
+; Piece $14f of the library (needs rt_input_channel)
 ;------------------------------------------------------------------------------
 err_input_past_end:
 	moveq	#62,d0
@@ -1007,6 +1585,7 @@ init_hook_vbl:
 ;------------------------------------------------------------------------------
 ; Init: finds the address of the mouse button state by decoding the first instruction of the Line-A
 ; hide-mouse routine (lea abs.w / abs.l); stores it - 4 in $10a(a5).
+; Piece $153 of the library (needs mod_152)
 ;------------------------------------------------------------------------------
 init_find_mouse_buttons:
 	movea.l	$28(a2),a0
@@ -1094,6 +1673,7 @@ init_screen_windows:
 
 ;------------------------------------------------------------------------------
 ; Init: AES appl_init (ap_id -> $4a4(a5)) and graf_handle (VDI handle -> $4d4(a5)) via mod_1c4.
+; Piece $150 of the library (needs mod_1c4)
 ;------------------------------------------------------------------------------
 init_aes:
 	moveq	#1,d0
@@ -1122,6 +1702,7 @@ init_aes:
 ;------------------------------------------------------------------------------
 ; Init: opens the VDI virtual workstation (mod_1e5, v_opnvwk), then allocates the runtime memory
 ; (init_alloc_memory).
+; Piece $151 of the library (needs mod_1e5, mod_1f8)
 ;------------------------------------------------------------------------------
 init_memory:
 	bsr.w	vdi_open_virtual_workstation
@@ -1319,6 +1900,7 @@ alloc_variables:
 ;------------------------------------------------------------------------------
 ; Mfree's the variable area and the program block, and (once, guarded by $346(a5)) Mshrinks the
 ; TPA back to the basepage length.
+; Piece $154 of the library
 ;------------------------------------------------------------------------------
 free_variables_shrink:
 	move.l	var_base(a5),-(sp)
@@ -1410,6 +1992,7 @@ end_restore_exceptions:
 ;------------------------------------------------------------------------------
 ; Restores the system state: interrupts off, puts back the Timer C, ACIA and VBL vectors, conterm and
 ; etv_critic; then usp and returns to the address saved at init ($de(a5)).
+; Piece $155 of the library
 ;------------------------------------------------------------------------------
 restore_vectors:
 	move.w	#$2700,sr
@@ -1561,6 +2144,7 @@ clear_screen_close:
 
 ;------------------------------------------------------------------------------
 ; CLEAR part: Mfree's all blocks in the chain $354(a5) (memory allocated by the program).
+; Piece $156 of the library (needs rt_mouseon, mod_174)
 ;------------------------------------------------------------------------------
 clear_free_mallocs:
 	move.l	malloc_chain(a5),d0
@@ -1575,6 +2159,8 @@ clear_free_mallocs:
 
 ;------------------------------------------------------------------------------
 ; CLEAR part: clears the ON ERROR/ON KEY/ON HELP/ON TIMER/ON MOUSEBUT handlers and other state.
+; Piece $157 of the library (needs rt_single_to_long, rt_print_char, mod_16c, mod_162, rt_using, rt_def_sprite_word_e,
+; mod_161, mod_17d)
 ;------------------------------------------------------------------------------
 clear_reset_vars:
 	clr.w	defsng_flag(a5)
@@ -1761,6 +2347,7 @@ rt_single_to_long:
 
 ;------------------------------------------------------------------------------
 ; Restores d6 and returns.
+; Piece $158 of the library (needs mod_159)
 ;------------------------------------------------------------------------------
 single_to_long_ret:
 	move.l	(sp)+,d6
@@ -1942,6 +2529,7 @@ rt_bitblt_mem_to_screen:
 ; BITBLT body: fills the memory MFDB (width, height, words per line), clips the rectangles to the form
 ; sizes and to the screen clip rectangle ($31c(a5)), then calls VDI vro_cpyfm (opcode 109) via sub_053e6.
 ; In: a2/a3 = source/dest MFDB, a0/a1 = addresses, d0 = mode, d2-d5 = coordinates; flag byte on the stack.
+; Piece $15a of the library (needs mod_1f9)
 ;------------------------------------------------------------------------------
 bitblt_common:
 	move.l	a0,(a2)
@@ -2165,6 +2753,7 @@ rt_print_string:
 
 ;------------------------------------------------------------------------------
 ; Prints the next character of a0 (mod_164) while d1 counts down.
+; Piece $163 of the library (needs mod_164)
 ;------------------------------------------------------------------------------
 print_chars_loop:
 	move.b	(a0)+,d0
@@ -2187,6 +2776,7 @@ rt_print_string_comma:
 
 ;------------------------------------------------------------------------------
 ; Prints the character d0 on the current output (mod_166).
+; Piece $164 of the library (needs mod_166)
 ;------------------------------------------------------------------------------
 print_char:
 	bra.w	char_out_stub
@@ -2200,6 +2790,7 @@ rt_print_string_newline:
 
 ;------------------------------------------------------------------------------
 ; Prints CR LF on the current output (keeps d0); clears the column counter of the current window.
+; Piece $165 of the library (needs mod_166)
 ;------------------------------------------------------------------------------
 print_newline:
 	move.l	d0,-(sp)
@@ -2531,6 +3122,7 @@ rt_str_long:
 ;------------------------------------------------------------------------------
 ; Writes the long d2 as decimal (base d6) right-aligned into the new temporary a0 (length d1), with a
 ; leading space or '-'.
+; Piece $18b of the library
 ;------------------------------------------------------------------------------
 long_to_decimal:
 	moveq	#32,d5
@@ -3027,6 +3619,7 @@ rt_single_compare:
 
 ;------------------------------------------------------------------------------
 ; Comparison of different signs: d0 = 1 (flags: greater).
+; Piece $175 of the library
 ;------------------------------------------------------------------------------
 cmp_result_greater:
 	moveq	#1,d0
@@ -3088,6 +3681,7 @@ rt_print_channel:
 ;------------------------------------------------------------------------------
 ; Checks that channel d0 is open for output (modes O, A, K, P, V, C, M) and stores it at (a1).
 ; Wrong mode -> ERROR 54, not open -> ERROR 56.
+; Piece $177 of the library (needs mod_176, mod_14d)
 ;------------------------------------------------------------------------------
 set_output_channel:
 	bsr.s	get_channel_mode
@@ -3112,6 +3706,7 @@ set_output_channel:
 ;------------------------------------------------------------------------------
 ; Returns d1 = the mode letter of channel d0 (record at $1d0+16*(n-1)(a5)), 'V' for channel <= 0.
 ; a0 -> the record's mode word. Not open -> ERROR 56.
+; Piece $176 of the library (needs mod_14c)
 ;------------------------------------------------------------------------------
 get_channel_mode:
 	lea	$1d2(a5),a0
@@ -3297,6 +3892,7 @@ error_text_in:
 ;------------------------------------------------------------------------------
 ; Finds the BASIC line number of the code address d0 by binary search in the line table of the program
 ; (data segment + 2: entries of address.l, line.w). Out: a0 -> the entry (line at (a0)).
+; Piece $178 of the library
 ;------------------------------------------------------------------------------
 find_line_number:
 	movea.l	prog_data(a5),a0
@@ -3507,6 +4103,7 @@ rt_input_double:
 
 ;------------------------------------------------------------------------------
 ; Data (6 bytes): the default set of allowed characters/ranges for INPUT items (used as a4/d2).
+; Piece $17b of the library (needs mod_14a, mod_17c, mod_1e8, mod_1ff, mod_17d, mod_17e, mod_17f, mod_179)
 ;------------------------------------------------------------------------------
 input_default_charset:
 	addq.b	#7,-(a5)
@@ -4375,6 +4972,7 @@ line_editor_check_exit_key:
 ; Reads the next byte of the buffered input file a3 (channel record: handle, buffer at 8, size at $c,
 ; position at $e); refills the buffer with Fread, putting CHR$(26) after the end of file.
 ; Out: d0 = byte, d1 = position. Fread error -> mod_182.
+; Piece $14e of the library (needs rt_mouseon, mod_182)
 ;------------------------------------------------------------------------------
 file_read_byte:
 	moveq	#0,d1
@@ -4719,6 +5317,7 @@ rt_find_label:
 
 ;------------------------------------------------------------------------------
 ; Raises ERROR 8 (Undefined statement).
+; Piece $184 of the library (needs rt_input_channel)
 ;------------------------------------------------------------------------------
 err_undefined_statement:
 	moveq	#8,d0
@@ -4903,6 +5502,7 @@ rt_upper:
 	rts
 
 ; UPPER$ table for the bytes $80..$ff (Atari character set: lower case accented letters -> upper case).
+; Piece $17e of the library
 upper_table:
 	dc.w	$809a,$9041,$8eb6,$8f80,$4545,$4549,$4949,$8e8f
 	dc.w	$9092,$924f,$994f,$5555,$5999,$9a9b,$9c9d,$9e9f
@@ -4944,6 +5544,7 @@ rt_lower:
 	rts
 
 ; LOWER$ / character class table for the bytes $80..$ff (second table).
+; Piece $17f of the library
 lower_table_data:
 	dc.w	$8781,$8283,$8485,$8687,$8889,$8a8b,$8c8d,$8486
 	dc.w	$8291,$9193,$9495,$9697,$9894,$819b,$9c9d,$9e9f
@@ -5211,6 +5812,7 @@ rt_mousebut:
 
 ;------------------------------------------------------------------------------
 ; Jumps to event_check_trace (mod_14a).
+; Piece $1f7 of the library (needs mod_14a)
 ;------------------------------------------------------------------------------
 check_events_stub:
 	bra.w	event_check_trace
@@ -5223,18 +5825,21 @@ cursor_toggle_stub:
 
 ;------------------------------------------------------------------------------
 ; Key buffer full: mod_1e9.
+; Piece $14b of the library (needs mod_1e9)
 ;------------------------------------------------------------------------------
 key_buffer_full:
 	bra.w	bell
 
 ;------------------------------------------------------------------------------
 ; Outputs the character d0 on the current output (sub_09702).
+; Piece $166 of the library (needs mod_179)
 ;------------------------------------------------------------------------------
 char_out_stub:
 	bra.w	output_char
 
 ;------------------------------------------------------------------------------
 ; Jumps to poll_keyboard.
+; Piece $1ea of the library (needs mod_1f6)
 ;------------------------------------------------------------------------------
 poll_keyboard_stub:
 	bra.w	poll_keyboard
@@ -5270,6 +5875,7 @@ rt_time:
 
 ;------------------------------------------------------------------------------
 ; Writes the value d3 AND d4 as two decimal digits to (a0)+.
+; Piece $189 of the library
 ;------------------------------------------------------------------------------
 two_digits:
 	and.l	d4,d3
@@ -5407,6 +6013,7 @@ rt_lof:
 
 ;------------------------------------------------------------------------------
 ; GEMDOS error -> mod_182; else drops the Fseek parameters.
+; Piece $18a of the library (needs mod_182)
 ;------------------------------------------------------------------------------
 lof_check_error:
 	bmi.w	err_tos
@@ -6080,6 +6687,7 @@ rt_cvd:
 
 ;------------------------------------------------------------------------------
 ; Raises ERROR 5 (Illegal function call) via mod_187.
+; Piece $196 of the library (needs mod_187)
 ;------------------------------------------------------------------------------
 err_illegal_function_call:
 	bra.w	err_illegal_function_call_2
@@ -6247,6 +6855,7 @@ rt_next_double:
 
 ;------------------------------------------------------------------------------
 ; Comparison of different signs: d0 = 1.
+; Piece $1fe of the library
 ;------------------------------------------------------------------------------
 next_cmp_greater:
 	moveq	#1,d0
@@ -6373,6 +6982,7 @@ rt_cot_double:
 
 ;------------------------------------------------------------------------------
 ; Multiplies the double d0/d1/d4 by pi/180 (degrees -> radians).
+; Piece $19c of the library (needs mod_16e)
 ;------------------------------------------------------------------------------
 deg_to_rad_double:
 	move.l	#$8efa3512,d2                   ; pi/180
@@ -6481,6 +7091,7 @@ rt_cot_single:
 
 ;------------------------------------------------------------------------------
 ; Multiplies the single d0/d1 by pi/180.
+; Piece $1a4 of the library (needs mod_16d)
 ;------------------------------------------------------------------------------
 deg_to_rad_single:
 	move.l	#$8efa3513,d2
@@ -6587,6 +7198,7 @@ rt_arccos_single:
 
 ;------------------------------------------------------------------------------
 ; Multiplies the double d0/d1/d4 by 180/pi (radians -> degrees).
+; Piece $1ac of the library (needs mod_16e)
 ;------------------------------------------------------------------------------
 rad_to_deg_double:
 	move.l	#$e52ee0d3,d2                   ; 180/pi
@@ -6596,6 +7208,7 @@ rad_to_deg_double:
 
 ;------------------------------------------------------------------------------
 ; Multiplies the single d0/d1 by 180/pi.
+; Piece $1ad of the library (needs mod_16d)
 ;------------------------------------------------------------------------------
 rad_to_deg_single:
 	move.l	#$e52ee0d3,d2
@@ -6926,6 +7539,7 @@ rt_gemdos:
 ;------------------------------------------------------------------------------
 ; Common return of the trap wrappers: restores d1-d2/a0-a2 and the return address, re-enables events
 ; (running pending ones), tst.l d0.
+; Piece $1c3 of the library
 ;------------------------------------------------------------------------------
 trap_return:
 	move.l	(a5)+,-(sp)
@@ -7034,6 +7648,7 @@ cstring_to_var:
 ;------------------------------------------------------------------------------
 ; AES call d0 (opcode): builds the parameter block at $4a6(a5) (control $4be, global $4de, intin $4fc,
 ; intout $51a, addrin $510, addrout $52e) and calls trap #2 with d0 = 200, events disabled.
+; Piece $1c4 of the library (needs mod_150, mod_1eb)
 ;------------------------------------------------------------------------------
 aes_call:
 	lea	gem_pb(a5),a1
@@ -7064,6 +7679,7 @@ gem_trap_disable_events:
 
 ;------------------------------------------------------------------------------
 ; trap #2 (AES/VDI) with usp set to the area below $10e8(a5).
+; Piece $1eb of the library
 ;------------------------------------------------------------------------------
 gem_trap:
 	lea	date_mode(a5),a0
@@ -7086,6 +7702,7 @@ gem_trap_rts:
 ;------------------------------------------------------------------------------
 ; Copies the file name d0/d1 to (a1) as a C string and appends '.PRG' when it has no extension.
 ; Length >= 120 -> ERROR 15.
+; Piece $180 of the library (needs mod_161)
 ;------------------------------------------------------------------------------
 make_prg_name:
 	move.l	a1,-(sp)
@@ -7120,6 +7737,7 @@ make_prg_name:
 
 ;------------------------------------------------------------------------------
 ; Copies the file name d0/d1 to $4de(a5) as a C string (sub_03574).
+; Piece $1ed of the library (needs mod_161)
 ;------------------------------------------------------------------------------
 name_to_buffer:
 	lea	input_line(a5),a1
@@ -7175,6 +7793,7 @@ rt_open:
 
 ;------------------------------------------------------------------------------
 ; OPEN: modes 'A' (append), 'U' (update) and 'R' (random).
+; Piece $1c5 of the library (needs rt_mouseon, mod_182, mod_14c, mod_14d, mod_1fb, mod_1f7)
 ;------------------------------------------------------------------------------
 open_mode_a_u_r:
 	cmpi.w	#$41,d1
@@ -7186,6 +7805,7 @@ open_mode_a_u_r:
 
 ;------------------------------------------------------------------------------
 ; OPEN: modes 'P', 'V', 'C', 'M' (devices), 'K' (keyboard), 'F'; other -> ERROR 54 (Bad file mode).
+; Piece $1c6 of the library (needs mod_1ec)
 ;------------------------------------------------------------------------------
 open_mode_devices:
 	cmpi.w	#$50,d1
@@ -7573,6 +8193,7 @@ rt_put_record:
 ;------------------------------------------------------------------------------
 ; Creates the file named at a1: Fdelete (file not found is fine), then Fcreate. Out: d0 = handle.
 ; Errors -> mod_182.
+; Piece $1ee of the library (needs rt_mouseon, mod_182)
 ;------------------------------------------------------------------------------
 create_file:
 	move.l	a1,-(sp)
@@ -7593,6 +8214,7 @@ create_file:
 
 ;------------------------------------------------------------------------------
 ; Fopen(a1, 0) (read). Out: d0 = handle. Error -> mod_182.
+; Piece $181 of the library (needs rt_mouseon, mod_182)
 ;------------------------------------------------------------------------------
 open_file_read:
 	clr.w	-(sp)
@@ -7610,6 +8232,7 @@ open_file_mode:
 
 ;------------------------------------------------------------------------------
 ; Fcloses the file $2e0(a5) and clears it.
+; Piece $183 of the library (needs rt_mouseon)
 ;------------------------------------------------------------------------------
 close_load_file:
 	move.w	load_handle(a5),-(sp)
@@ -7934,64 +8557,236 @@ sort_element_table:
 	dc.w	$8000,$be46,$4e75,$1e33,$5800,$be33,$4800,$4e75
 	dc.w	$48e7,$00c0,$2c04,$2e05,$dc86,$de87,$dc84,$de85
 	dc.w	$dc86,$de87,$41f3,$6800,$43f3,$7800,$3c18,$3e19
-	dc.w	$0646,$8000,$0647,$8000,$0806,$0000,$6610,$0807
-	dc.w	$0000,$661e,$be46,$6614,$2e19,$be98,$600e,$0807
-	dc.w	$0000,$6718,$bc47,$6604,$2e18,$be99,$4cdf,$0300
-	dc.w	$4e75,$44fc,$00ff,$4cdf,$0300,$4e75,$44fc,$0000
-	dc.w	$4cdf,$0300,$4e75,$48e7,$00c0,$2c04,$2e05,$e586
-	dc.w	$e587,$dc84,$de85,$dc86,$de87,$41f3,$6800,$43f3
-	dc.w	$7800,$3c18,$3e19,$0646,$8000,$0647,$8000,$0806
-	dc.w	$0000,$6618,$0807,$0000,$662e,$be46,$6624,$2e19
-	dc.w	$be98,$661e,$2e19,$2c18,$be86,$6016,$0807,$0000
-	dc.w	$6720,$bc47,$660c,$2e18,$be99,$6606,$2e18,$2c19
-	dc.w	$be86,$4cdf,$0300,$4e75,$44fc,$00ff,$4cdf,$0300
-	dc.w	$4e75,$44fc,$0000,$4cdf,$0300,$4e75,$48e7,$00c0
-	dc.w	$2c04,$2e05,$dc86,$de87,$dc84,$de85,$dc86,$de87
-	dc.w	$2073,$6800,$3c33,$6804,$2273,$7800,$3f33,$7804
-	dc.w	$3e06,$4847,$3e1f,$be46,$6402,$3c07,$bc46,$6002
-	dc.w	$b308,$56ce,$fffc,$6606,$3c07,$4847,$bc47,$4cdf
-	dc.w	$0300,$4e75,$48e7,$c0e0,$2c04,$2e05,$dc86,$de87
-	dc.w	$dc84,$de85,$dc86,$de87,$2073,$6800,$3c33,$6804
-	dc.w	$2273,$7800,$3e33,$7804,$7000,$7200
+	dc.w	$0646,$8000,$0647,$8000,$0806,$0000
+	bne.s	.l03bfe
+	btst	#$0,d7
+	bne.s	.l03c12
+	cmp.w	d6,d7
+	bne.s	.l03c0c
+	move.l	(a1)+,d7
+	cmp.l	(a0)+,d7
+	bra.s	.l03c0c
+.l03bfe:
+	btst	#$0,d7
+	beq.s	.l03c1c
+	cmp.w	d7,d6
+	bne.s	.l03c0c
+	move.l	(a0)+,d7
+	cmp.l	(a1)+,d7
+.l03c0c:
+	movem.l	(sp)+,a0-a1
+	rts
+.l03c12:
+	move.w	#$ff,ccr
+	movem.l	(sp)+,a0-a1
+	rts
+.l03c1c:
+	move.w	#$0,ccr
+	movem.l	(sp)+,a0-a1
+	rts
+	movem.l	a0-a1,-(sp)
+	move.l	d4,d6
+	move.l	d5,d7
+	asl.l	#2,d6
+	asl.l	#2,d7
+	add.l	d4,d6
+	add.l	d5,d7
+	add.l	d6,d6
+	add.l	d7,d7
+	lea	0(a3,d6.l),a0
+	lea	0(a3,d7.l),a1
+	move.w	(a0)+,d6
+	move.w	(a1)+,d7
+	addi.w	#$8000,d6
+	addi.w	#$8000,d7
+	btst	#$0,d6
+	bne.s	.l03c6c
+	btst	#$0,d7
+	bne.s	.l03c88
+	cmp.w	d6,d7
+	bne.s	.l03c82
+	move.l	(a1)+,d7
+	cmp.l	(a0)+,d7
+	bne.s	.l03c82
+	move.l	(a1)+,d7
+	move.l	(a0)+,d6
+	cmp.l	d6,d7
+	bra.s	.l03c82
+.l03c6c:
+	btst	#$0,d7
+	beq.s	.l03c92
+	cmp.w	d7,d6
+	bne.s	.l03c82
+	move.l	(a0)+,d7
+	cmp.l	(a1)+,d7
+	bne.s	.l03c82
+	move.l	(a0)+,d7
+	move.l	(a1)+,d6
+	cmp.l	d6,d7
+.l03c82:
+	movem.l	(sp)+,a0-a1
+	rts
+.l03c88:
+	move.w	#$ff,ccr
+	movem.l	(sp)+,a0-a1
+	rts
+.l03c92:
+	move.w	#$0,ccr
+	movem.l	(sp)+,a0-a1
+	rts
+	movem.l	a0-a1,-(sp)
+	move.l	d4,d6
+	move.l	d5,d7
+	add.l	d6,d6
+	add.l	d7,d7
+	add.l	d4,d6
+	add.l	d5,d7
+	add.l	d6,d6
+	add.l	d7,d7
+	movea.l	0(a3,d6.l),a0
+	move.w	4(a3,d6.l),d6
+	movea.l	0(a3,d7.l),a1
+	move.w	4(a3,d7.l),-(sp)
+	move.w	d6,d7
+	swap	d7
+	move.w	(sp)+,d7
+	cmp.w	d6,d7
+	bcc.s	.l03ccc
+	move.w	d7,d6
+.l03ccc:
+	cmp.w	d6,d6
+	bra.s	.l03cd2
+.l03cd0:
+	cmpm.b	(a0)+,(a1)+
+.l03cd2:
+	dbne	d6,.l03cd0
+	bne.s	.l03cde
+	move.w	d7,d6
+	swap	d7
+	cmp.w	d7,d6
+.l03cde:
+	movem.l	(sp)+,a0-a1
+	rts
+	movem.l	d0-d1/a0-a2,-(sp)
+	move.l	d4,d6
+	move.l	d5,d7
+	add.l	d6,d6
+	add.l	d7,d7
+	add.l	d4,d6
+	add.l	d5,d7
+	add.l	d6,d6
+	add.l	d7,d7
+	movea.l	0(a3,d6.l),a0
+	move.w	4(a3,d6.l),d6
+	movea.l	0(a3,d7.l),a1
+	move.w	4(a3,d7.l),d7
+	moveq	#0,d0
+	moveq	#0,d1
 
+;------------------------------------------------------------------------------
 ; Alphabetical string compare (SORT of strings): next character of the first string, skipping the
 ; ignored ones.
+;------------------------------------------------------------------------------
 strcmp_alpha_loop:
-	dc.w	$51ce,$0008
+	dbra	d6,strcmp_alpha_get_a
 
+;------------------------------------------------------------------------------
 ; First string ended: result 'less or equal' (ccr = 0).
+;------------------------------------------------------------------------------
 strcmp_alpha_first_ended:
-	dc.w	$44fc,$0000,$600e
+	move.w	#$0,ccr
+	bra.s	strcmp_alpha_done
 
+;------------------------------------------------------------------------------
 ; Gets the sort key of the next character of the first string.
+;------------------------------------------------------------------------------
 strcmp_alpha_get_a:
-	dc.w	$1018,$613a,$67f0
+	move.b	(a0)+,d0
+	bsr.s	char_sort_key
+	beq.s	strcmp_alpha_loop
 
+;------------------------------------------------------------------------------
 ; Gets the sort key of the next character of the second string; the second string ended: ccr = $ff.
+;------------------------------------------------------------------------------
 strcmp_alpha_get_b:
-	dc.w	$51cf,$000c,$44fc,$00ff
+	dbra	d7,strcmp_alpha_compare
+	move.w	#$ff,ccr
 
+;------------------------------------------------------------------------------
 ; Alphabetical compare exit (restores d0-d1/a0-a2).
+;------------------------------------------------------------------------------
 strcmp_alpha_done:
-	dc.w	$4cdf,$0703,$4e75
+	movem.l	(sp)+,d0-d1/a0-a2
+	rts
 
+;------------------------------------------------------------------------------
 ; Compares the sort keys of the two characters (two-letter keys for umlauts/sharp s).
+;------------------------------------------------------------------------------
 strcmp_alpha_compare:
-	dc.w	$c141,$1019,$6124,$c141,$67e8,$b200,$66ec,$e049
-	dc.w	$6606,$e048,$67cc,$60da,$e048,$66ee,$51ce,$0004
-	dc.w	$60c4,$1018,$6104,$67f4,$60e0
+	exg	d0,d1
+	move.b	(a1)+,d0
+	bsr.s	char_sort_key
+	exg	d0,d1
+	beq.s	strcmp_alpha_get_b
+.l03d34:
+	cmp.b	d0,d1
+	bne.s	strcmp_alpha_done
+	lsr.w	#8,d1
+	bne.s	.l03d42
+	lsr.w	#8,d0
+	beq.s	strcmp_alpha_loop
+	bra.s	strcmp_alpha_get_b
+.l03d42:
+	lsr.w	#8,d0
+	bne.s	.l03d34
+.l03d46:
+	dbra	d6,.l03d4c
+	bra.s	strcmp_alpha_first_ended
+.l03d4c:
+	move.b	(a0)+,d0
+	bsr.s	char_sort_key
+	beq.s	.l03d46
+	bra.s	.l03d34
 
+;------------------------------------------------------------------------------
 ; Sort key of the character d0 for alphabetical SORT: letters case-insensitive (1-26), digits as
 ; themselves, accented letters via the table after it (umlauts as two letters, sharp s as 'SS'),
 ; space and others 0 (ignored).
+;------------------------------------------------------------------------------
 char_sort_key:
-	dc.w	$0c00,$0020,$6740,$0c00,$0030,$6542,$0c00,$003a
-	dc.w	$653a,$0c00,$0041,$6536,$0c00,$005b,$6528,$0c00
-	dc.w	$0061,$652a,$0c00,$007b,$651c,$0c00,$0039,$681e
-	dc.w	$103b,$00a0,$6aca,$0640,$0541,$0c00,$0014,$6604
-	dc.w	$303c,$2020,$4e75,$0240,$001f
-	dc.b	'R@Nup',0
-	dc.w	$4e75,$43d5,$4541
+	cmpi.b	#$20,d0
+	beq.s	.l03d9a
+	cmpi.b	#$30,d0
+	bcs.s	.l03da2
+	cmpi.b	#$3a,d0
+	bcs.s	.l03da0
+	cmpi.b	#$41,d0
+	bcs.s	.l03da2
+	cmpi.b	#$5b,d0
+	bcs.s	.l03d9a
+	cmpi.b	#$61,d0
+	bcs.s	.l03da2
+	cmpi.b	#$7b,d0
+	bcs.s	.l03d9a
+	cmpi.b	#$39,d0
+	bvc.s	.l03da2
+	move.b	strcmp_alpha_done+2(pc,d0.w),d0
+	bpl.s	char_sort_key
+	addi.w	#$541,d0
+	cmpi.b	#$14,d0
+	bne.s	.l03d98
+	move.w	#$2020,d0
+.l03d98:
+	rts
+.l03d9a:
+	andi.w	#$1f,d0
+	addq.w	#1,d0
+.l03da0:
+	rts
+.l03da2:
+	moveq	#0,d0
+	rts
+	dc.w	$43d5,$4541
 	dc.b	$c1
 	dc.b	'AACEEEIII'
 	dc.w	$c141,$45c1,$c14f,$cf4f,$5555,$59cf,$d52e,$2e2e
@@ -8037,6 +8832,7 @@ rt_kill:
 ;------------------------------------------------------------------------------
 ; Copies the path a0 (d3+1 bytes) to a1, NUL-terminated; a2 = start of the name part (after ':' or
 ; ''); d4 set when the name has wildcards ('?' / '*').
+; Piece $1c8 of the library
 ;------------------------------------------------------------------------------
 copy_path_find_name:
 	move.b	(a0)+,d2
@@ -8068,6 +8864,7 @@ copy_path_loop:
 ;------------------------------------------------------------------------------
 ; COPY/NAME part: builds the destination file name from the destination pattern (d5: whole name /
 ; keep the source extension / wildcards) and the found source name.
+; Piece $1d2 of the library (needs rt_mouseon, mod_174, mod_181, mod_182, mod_183, mod_1ee, mod_1fb)
 ;------------------------------------------------------------------------------
 copy_build_names:
 	movem.l	a3-a4,-(sp)
@@ -8750,6 +9547,7 @@ rt_mat_mul:
 ; Arms the deferred event check: copies the jump table slot $1384 over slot $1388 (between statements),
 ; so the next statement boundary branches 4 bytes past rt_1384 (to the hook that restores the slot and
 ; runs the pending events).
+; Piece $148 of the library
 ;------------------------------------------------------------------------------
 arm_statement_hook:
 	move.l	a0,-(sp)
@@ -8905,6 +9703,7 @@ rt_mode_date:
 ;------------------------------------------------------------------------------
 ; Converts the string d0/d1 (upper-cased) to a country code via dat_045de ('GB' 1, 'D' 2, 'F' 3,
 ; 'F^' 4, 'I' 5, other 0 = US) and stores it at (a1).
+; Piece $1c2 of the library (needs rt_print_at)
 ;------------------------------------------------------------------------------
 mode_country:
 	bsr.w	rt_upper
@@ -8939,6 +9738,7 @@ rt_mode_write:
 
 ;------------------------------------------------------------------------------
 ; VDI call with one intin: opcode d1, intin[0] = d0 (sub_053da).
+; Piece $1ef of the library (needs mod_1f9)
 ;------------------------------------------------------------------------------
 vdi_set_attribute:
 	move.w	d1,vdi_control(a5)
@@ -9156,6 +9956,7 @@ rt_time_set:
 ;------------------------------------------------------------------------------
 ; Reads one numeric field of TIME$/DATE$ at a1: up to two digits (spaces skipped), value in d1;
 ; steps over a following separator.
+; Piece $1cf of the library
 ;------------------------------------------------------------------------------
 parse_time_field:
 	moveq	#0,d1
@@ -9295,6 +10096,7 @@ rt_draw_to:
 
 ;------------------------------------------------------------------------------
 ; v_pline (VDI 6) with the 2 points already in ptsin ($4de(a5)), NDC-transformed when on.
+; Piece $1d0 of the library (needs mod_1f9)
 ;------------------------------------------------------------------------------
 vdi_pline_2points:
 	move.l	#$60002,vdi_control(a5)                ; VDI v_pline (6), 2 points
@@ -9524,6 +10326,7 @@ rt_text:
 ;------------------------------------------------------------------------------
 ; Copies the string d0 (length d1) to a0 as one word per character and sets contrl[3] ($4ce(a5)) = d1.
 ; Error 15 when longer than 256.
+; Piece $1d1 of the library (needs mod_161)
 ;------------------------------------------------------------------------------
 text_to_intin:
 	move.w	d1,$4ce(a5)
@@ -9920,6 +10723,7 @@ rt_tune:
 
 ;------------------------------------------------------------------------------
 ; PSG mixer (reg 7): enables (d2 <> 0) or disables channel d3's tone, touches reg 13, restores SR from the stack.
+; Piece $1d3 of the library
 ;------------------------------------------------------------------------------
 psg_mixer_tone:
 	move.b	#$7,(a0)                        ; PSG mixer register
@@ -10483,6 +11287,7 @@ rt_unused_1884:
 ;------------------------------------------------------------------------------
 ; Allocates a temporary string of d1 bytes (even-aligned) below $68(a5); garbage-collects when it would meet
 ; the string heap ($60(a5)). Returns the address in a0 and d0. Error 7 (out of memory).
+; Piece $162 of the library (needs mod_173, mod_174)
 ;------------------------------------------------------------------------------
 str_alloc_temp:
 	movea.l	strtemp_free(a5),a0
@@ -10504,6 +11309,7 @@ str_alloc_temp:
 ;------------------------------------------------------------------------------
 ; Compacts the string heap from $8a(a5) to $60(a5): keeps the blocks whose back-pointer still points at them,
 ; updates those pointers and sets $60(a5) to the new end. Preserves all registers.
+; Piece $173 of the library
 ;------------------------------------------------------------------------------
 str_garbage_collect:
 	movem.l	d0-d1/a0-a2,-(sp)
@@ -10554,12 +11360,14 @@ str_garbage_collect:
 
 ;------------------------------------------------------------------------------
 ; Single subtract: d0/d1 = d2/d3 - d0/d1 (negates d0/d1 and adds).
+; Piece $167 of the library (needs mod_15f)
 ;------------------------------------------------------------------------------
 fp_rsub_single:
 	eori.w	#$1,d1
 
 ;------------------------------------------------------------------------------
 ; Single add: d0/d1 = d0/d1 + d2/d3 (mantissa d0, d1 = exponent*2 + sign bit). Error 6 on overflow.
+; Piece $15f of the library (needs mod_1d4, mod_1d5, mod_159)
 ;------------------------------------------------------------------------------
 fp_add_single:
 	move.w	d1,d6
@@ -10640,12 +11448,14 @@ fp_add_single:
 
 ;------------------------------------------------------------------------------
 ; Returns single 0 (d0 = 0, d1 = $8000).
+; Piece $1d5 of the library (needs mod_1d4)
 ;------------------------------------------------------------------------------
 fp_zero_single:
 	moveq	#0,d0
 
 ;------------------------------------------------------------------------------
 ; Sets d1 = $8000 (the zero exponent).
+; Piece $1d4 of the library
 ;------------------------------------------------------------------------------
 fp_set_zero_exp:
 	move.w	#$8000,d1
@@ -10653,6 +11463,7 @@ fp_set_zero_exp:
 
 ;------------------------------------------------------------------------------
 ; Exponent overflowed in a multiply: overflow (error 6) when it went too big, else returns 0.
+; Piece $1d6 of the library (needs mod_159, mod_1d5)
 ;------------------------------------------------------------------------------
 fp_exp_out_of_range:
 	tst.w	d1
@@ -10662,6 +11473,7 @@ fp_exp_out_of_range:
 
 ;------------------------------------------------------------------------------
 ; Single multiply: d0/d1 = d0/d1 * d2/d3. Error 6 on overflow; underflow gives 0.
+; Piece $16d of the library (needs mod_1d6, mod_1d5, mod_159)
 ;------------------------------------------------------------------------------
 fp_mul_single:
 	moveq	#0,d7
@@ -10715,6 +11527,7 @@ fp_mul_single:
 
 ;------------------------------------------------------------------------------
 ; Exponent overflowed in a divide: division by zero (11) if the divisor is 0, overflow (6) or 0.
+; Piece $1d7 of the library (needs mod_1f0, mod_159, mod_1ca)
 ;------------------------------------------------------------------------------
 fp_div_exp_out_of_range:
 	tst.l	d0
@@ -10725,6 +11538,7 @@ fp_div_exp_out_of_range:
 
 ;------------------------------------------------------------------------------
 ; Divide with equal mantissas: result mantissa $80000000 (exponent adjusted). Error 11 if divisor 0.
+; Piece $169 of the library (needs mod_1f0, mod_159, mod_1d7)
 ;------------------------------------------------------------------------------
 fp_div_equal_mantissas:
 	tst.l	d0
@@ -10872,6 +11686,7 @@ fp_div_single:
 
 ;------------------------------------------------------------------------------
 ; v_opnvwk (VDI 100) with intin = 1,1,...,1,2 (11 words).
+; Piece $1e5 of the library (needs mod_1f9)
 ;------------------------------------------------------------------------------
 vdi_open_virtual_workstation:
 	move.l	#$640000,vdi_control(a5)               ; v_opnvwk (100)
@@ -10886,6 +11701,7 @@ vdi_open_virtual_workstation:
 
 ;------------------------------------------------------------------------------
 ; v_clsvwk (VDI 101).
+; Piece $1f8 of the library (needs mod_1f9)
 ;------------------------------------------------------------------------------
 vdi_close_virtual_workstation:
 	move.l	#$650000,vdi_control(a5)               ; v_clsvwk (101)
@@ -10894,6 +11710,7 @@ vdi_close_virtual_workstation:
 
 ;------------------------------------------------------------------------------
 ; NDC: scales the x,y size pair at a0 by the window width/height ($316/$318(a5)).
+; Piece $1f9 of the library (needs mod_150, mod_151, mod_1eb)
 ;------------------------------------------------------------------------------
 ndc_scale_size:
 	move.w	(a0),d1
@@ -11029,6 +11846,7 @@ vdi_call_ptsin_a2:
 
 ;------------------------------------------------------------------------------
 ; x + 0.5 (single) by a full add; used by fp_add_half_single for small or large exponents.
+; Piece $15e of the library (needs mod_15f)
 ;------------------------------------------------------------------------------
 fp_add_half_single_slow:
 	move.l	#$80000000,d2
@@ -11076,6 +11894,7 @@ fp_add_half_single:
 
 ;------------------------------------------------------------------------------
 ; x - 0.5 (single) by a full subtract.
+; Piece $15d of the library (needs mod_167)
 ;------------------------------------------------------------------------------
 fp_sub_half_single_slow:
 	move.l	d0,d2
@@ -11125,6 +11944,7 @@ fp_sub_half_single:
 
 ;------------------------------------------------------------------------------
 ; x + 0.5 (double) by a full add.
+; Piece $15b of the library (needs mod_160)
 ;------------------------------------------------------------------------------
 fp_add_half_double_slow:
 	move.l	#$80000000,d2
@@ -11194,6 +12014,7 @@ fp_add_half_double:
 
 ;------------------------------------------------------------------------------
 ; x - 0.5 (double) by a full subtract.
+; Piece $15c of the library (needs mod_168)
 ;------------------------------------------------------------------------------
 fp_sub_half_double_slow:
 	move.l	d0,d2
@@ -11266,12 +12087,14 @@ fp_sub_half_double:
 
 ;------------------------------------------------------------------------------
 ; Double subtract: d0/d4/d1 = d2/d5/d3 - d0/d4/d1.
+; Piece $168 of the library (needs mod_160)
 ;------------------------------------------------------------------------------
 fp_rsub_double:
 	eori.w	#$1,d1
 
 ;------------------------------------------------------------------------------
 ; Double add: d0/d4/d1 = d0/d4/d1 + d2/d5/d3 (mantissa d0:d4, d1 = exponent*2 + sign). Error 6 on overflow.
+; Piece $160 of the library (needs mod_159, mod_1ca)
 ;------------------------------------------------------------------------------
 fp_add_double:
 	move.w	d1,d6
@@ -11370,6 +12193,7 @@ fp_add_double:
 
 ;------------------------------------------------------------------------------
 ; Returns double 0 (d0 = d4 = 0, d1 = $8000).
+; Piece $1ca of the library
 ;------------------------------------------------------------------------------
 fp_zero_double:
 	moveq	#0,d0
@@ -11379,6 +12203,7 @@ fp_zero_double:
 
 ;------------------------------------------------------------------------------
 ; Double divide: d0/d4/d1 = d2/d5/d3 / d0/d4/d1 (64-step restoring division). Errors 11, 6.
+; Piece $16a of the library (needs mod_1d7, mod_1f0, mod_159)
 ;------------------------------------------------------------------------------
 fp_div_double:
 	bclr	#$0,d1
@@ -11469,6 +12294,7 @@ fp_div_double:
 
 ;------------------------------------------------------------------------------
 ; Double multiply exponent overflow: restores a5 and goes to fp_exp_out_of_range.
+; Piece $16e of the library (needs mod_1d6, mod_1ca, mod_159)
 ;------------------------------------------------------------------------------
 fp_mul_double_exp_out_of_range:
 	suba.w	#$c,a5
@@ -11632,6 +12458,7 @@ fp_mul_double:
 
 ;------------------------------------------------------------------------------
 ; Compare result: CCR = 0 (greater).
+; Piece $1d8 of the library
 ;------------------------------------------------------------------------------
 fp_cmp_ret_gt:
 	move.w	#$0,ccr
@@ -11681,6 +12508,7 @@ fp_cmp:
 
 ;------------------------------------------------------------------------------
 ; Converts the long d0 to floating point (d0 = mantissa, d1 = exponent/sign; also valid as a double with d4 = 0).
+; Piece $1d9 of the library (needs mod_1d4)
 ;------------------------------------------------------------------------------
 fp_from_long:
 	moveq	#64,d1
@@ -11705,6 +12533,7 @@ fp_from_long:
 
 ;------------------------------------------------------------------------------
 ; Converts the float d0/d1 to a long in d0 (truncating). Error 6 when out of range.
+; Piece $1da of the library (needs mod_159)
 ;------------------------------------------------------------------------------
 fp_to_long:
 	tst.w	d1
@@ -11736,12 +12565,14 @@ fp_to_long:
 	rts
 
 ; Number bases for VAL: 4 entries of (base word, base as a float): 10, 16, 2, 8.
+; Piece $18c of the library (needs mod_16e, mod_1d9, mod_160, mod_159, mod_1db, mod_16a)
 radix_table:
 	dc.w	$000a,$a000,$0000,$0000,$0000,$0008,$0010,$8000
 	dc.w	$0000,$0000,$0000,$000a,$0002,$8000,$0000,$0000
 	dc.w	$0000,$0004,$0008,$8000,$0000,$0000,$0000,$0008
 
 ; Doubles 10^1, 10^2, 10^4, ... 10^2048 (mantissa 8 bytes, exponent word); 10^4096 follows at pow10_4096.
+; Piece $1db of the library (needs mod_16e)
 pow10_table:
 	dc.w	$a000,$0000,$0000,$0000,$0008,$c800,$0000,$0000
 	dc.w	$0000,$000e,$9c40,$0000,$0000,$0000,$001c,$bebc
@@ -12038,6 +12869,7 @@ parse_next_char:
 ;------------------------------------------------------------------------------
 ; Converts the float in d0/d4/d1 to decimal text at a3 (sign or space first); d6 <> 0 for double.
 ; Fixed or exponent form by the size and the flags $5e6/$5e7(a5); exponent letter E (single) or D (double).
+; Piece $16b of the library (needs mod_1d9, mod_16d, mod_1da, mod_1db, mod_16a, mod_16e, mod_1d8, mod_160, mod_15f)
 ;------------------------------------------------------------------------------
 double_to_str:
 	moveq	#45,d2
@@ -12423,6 +13255,7 @@ pow10_quad_table:
 ;------------------------------------------------------------------------------
 ; SQR (single): d0/d1 = sqrt(d0/d1); start value by a linear guess, two Newton steps, then the exponent halved
 ; (times sqrt 2 when odd). Error 5 for a negative argument.
+; Piece $194 of the library (needs mod_187, mod_1d5, mod_15f, mod_16d, mod_169, mod_159)
 ;------------------------------------------------------------------------------
 fp_sqr_single:
 	btst	#$0,d1
@@ -12481,6 +13314,7 @@ fp_sqr_single:
 
 ;------------------------------------------------------------------------------
 ; SQR (double): Newton iteration until it converges. Error 5 for a negative argument.
+; Piece $193 of the library (needs mod_187, mod_1ca, mod_16e, mod_160, mod_16a, mod_159)
 ;------------------------------------------------------------------------------
 fp_sqr_double:
 	btst	#$0,d1
@@ -12536,6 +13370,7 @@ fp_sqr_double:
 
 ;------------------------------------------------------------------------------
 ; INT (single): rounds d0/d1 down to an integer (towards minus infinity).
+; Piece $16f of the library (needs mod_1d5, mod_159)
 ;------------------------------------------------------------------------------
 fp_int_single:
 	move.w	d1,d6
@@ -12574,6 +13409,7 @@ fp_int_single:
 ;------------------------------------------------------------------------------
 ; EXP (single): x/ln 2 split into integer and fraction; 2^fraction by the polynomial at exp_coeffs_single,
 ; then the integer added to the exponent. Error 6 on overflow, 0 on underflow.
+; Piece $18e of the library (needs mod_169, mod_16f, mod_1da, mod_167, mod_16d, mod_15f, mod_159, mod_1d5, mod_1d6)
 ;------------------------------------------------------------------------------
 fp_exp_single:
 	move.l	d0,d2
@@ -12631,6 +13467,7 @@ exp_coeffs_single:
 
 ;------------------------------------------------------------------------------
 ; Single x * P(x^2) with the table at a2 (count word, then coefficients as mantissa long + exponent word).
+; Piece $1f1 of the library (needs mod_16d, mod_15f)
 ;------------------------------------------------------------------------------
 fp_poly_odd_single:
 	move.w	d1,-(sp)
@@ -12660,6 +13497,7 @@ fp_poly_odd_single:
 ;------------------------------------------------------------------------------
 ; ATN (single): reduces |x| > 1 by 1/x and |x| > 2-sqrt 3 by the sqrt 3 identity, then a polynomial;
 ; adds pi/6 / subtracts from pi/2 as needed and restores the sign.
+; Piece $1af of the library (needs mod_169, mod_1d8, mod_15f, mod_16d, mod_167)
 ;------------------------------------------------------------------------------
 fp_atn_single:
 	move.w	d1,-(sp)
@@ -12756,6 +13594,7 @@ fp_atn_single:
 
 ;------------------------------------------------------------------------------
 ; FACT(n): n! for the integer part of d0/d1 (single, or double when d6 = 0). Error 5 for a negative n.
+; Piece $195 of the library (needs mod_187, mod_1da, mod_15f, mod_16d, mod_160, mod_16e)
 ;------------------------------------------------------------------------------
 fp_factorial:
 	btst	#$0,d1
@@ -12807,6 +13646,7 @@ fp_factorial:
 
 ;------------------------------------------------------------------------------
 ; COS (single) = SIN(x + pi/2).
+; Piece $1a1 of the library (needs mod_15f, mod_1a0)
 ;------------------------------------------------------------------------------
 fp_cos_single:
 	move.l	#$c90fdaa2,d2
@@ -12815,6 +13655,7 @@ fp_cos_single:
 
 ;------------------------------------------------------------------------------
 ; SIN (single): reduces x modulo 2 pi into -pi/2..pi/2, then the odd polynomial at sin_coeffs_single.
+; Piece $1a0 of the library (needs mod_169, mod_16f, mod_167, mod_15f, mod_1f1)
 ;------------------------------------------------------------------------------
 fp_sin_single:
 	move.l	d0,d2
@@ -12853,6 +13694,7 @@ sin_coeffs_single:
 
 ;------------------------------------------------------------------------------
 ; COS (double) = SIN(x + pi/2).
+; Piece $199 of the library (needs mod_160, mod_198)
 ;------------------------------------------------------------------------------
 fp_cos_double:
 	move.l	#$c90fdaa2,d2
@@ -12862,6 +13704,7 @@ fp_cos_double:
 
 ;------------------------------------------------------------------------------
 ; SIN (double): x/(2 pi), reduced, divided by 9, odd polynomial, then the triple-angle formula twice.
+; Piece $198 of the library (needs mod_16e, mod_170, mod_168, mod_1f2)
 ;------------------------------------------------------------------------------
 fp_sin_double:
 	move.l	d0,d2
@@ -12916,6 +13759,7 @@ sin_coeffs_double:
 
 ;------------------------------------------------------------------------------
 ; INT (double): rounds d0/d4/d1 down to an integer (towards minus infinity).
+; Piece $170 of the library
 ;------------------------------------------------------------------------------
 fp_int_double:
 	move.w	d1,d6
@@ -12982,6 +13826,7 @@ fp_int_double:
 
 ;------------------------------------------------------------------------------
 ; Double x * P(x^2) with the table at a2 (count word, then double coefficients).
+; Piece $1f2 of the library (needs mod_16e, mod_160)
 ;------------------------------------------------------------------------------
 fp_poly_odd_double:
 	move.w	d1,-(sp)
@@ -13024,6 +13869,7 @@ poly_horner_loop_double:
 
 ;------------------------------------------------------------------------------
 ; Double P(x) by Horner's rule with the table at a2.
+; Piece $1fa of the library (needs mod_16e, mod_160)
 ;------------------------------------------------------------------------------
 fp_poly_double:
 	move.w	d1,-(sp)
@@ -13052,6 +13898,7 @@ fp_poly_double:
 ;------------------------------------------------------------------------------
 ; Series x + x^3/3 + x^5/5 ... (double): carry clear -> the table at a2 (fp_poly_odd_double); carry set -> the
 ; short 8-term table atanh_coeffs_short.
+; Piece $18f of the library (needs mod_1f2, mod_16e, mod_187, mod_193, mod_160, mod_16a, mod_1d8, mod_1d9)
 ;------------------------------------------------------------------------------
 fp_atanh_series_double:
 	bcc.w	fp_poly_odd_double
@@ -13087,6 +13934,7 @@ atanh_coeffs_short:
 ;------------------------------------------------------------------------------
 ; EXP (double): x*log10(e) split into integer and fraction; 10^fraction from the polynomial at exp_coeffs_double
 ; (squared twice), times 10^integer from pow10_double.
+; Piece $18d of the library (needs mod_16e, mod_170, mod_1da, mod_168, mod_1fa, mod_1db, mod_16a)
 ;------------------------------------------------------------------------------
 fp_exp_double:
 	move.l	#$de5bd8a9,d2
@@ -13197,6 +14045,7 @@ exp_coeffs_double:
 ;------------------------------------------------------------------------------
 ; ATN (double): picks one of 7 ranges (atn_ranges_double), reduces x by the tangent addition formula, odd
 ; polynomial at atn_coeffs_double, adds the range's angle; restores the sign.
+; Piece $1ae of the library (needs mod_1d8, mod_16a, mod_160, mod_16e, mod_1f2, mod_168)
 ;------------------------------------------------------------------------------
 fp_atn_double:
 	move.w	d1,-(sp)
@@ -13324,6 +14173,7 @@ atn_coeffs_double:
 
 ;------------------------------------------------------------------------------
 ; TAN (single) = SIN/COS.
+; Piece $1a2 of the library (needs mod_1a0, mod_1a1, mod_169)
 ;------------------------------------------------------------------------------
 fp_tan_single:
 	move.w	d1,-(sp)
@@ -13341,6 +14191,7 @@ fp_tan_single:
 
 ;------------------------------------------------------------------------------
 ; TAN (double) = SIN/COS.
+; Piece $19a of the library (needs mod_198, mod_199, mod_16a)
 ;------------------------------------------------------------------------------
 fp_tan_double:
 	movem.l	d0-d1/d4,-(sp)
@@ -13356,6 +14207,7 @@ fp_tan_double:
 
 ;------------------------------------------------------------------------------
 ; COT (single) = COS/SIN.
+; Piece $1a3 of the library (needs mod_1a1, mod_1a0, mod_169)
 ;------------------------------------------------------------------------------
 fp_cot_single:
 	move.w	d1,-(sp)
@@ -13373,6 +14225,7 @@ fp_cot_single:
 
 ;------------------------------------------------------------------------------
 ; COT (double) = COS/SIN.
+; Piece $19b of the library (needs mod_199, mod_198, mod_16a)
 ;------------------------------------------------------------------------------
 fp_cot_double:
 	movem.l	d0-d1/d4,-(sp)
@@ -13388,12 +14241,14 @@ fp_cot_double:
 
 ;------------------------------------------------------------------------------
 ; 1/COS (single).
+; Piece $1a6 of the library (needs mod_1a1, mod_1dc)
 ;------------------------------------------------------------------------------
 fp_sec_single:
 	bsr.w	fp_cos_single
 
 ;------------------------------------------------------------------------------
 ; Single 1/x.
+; Piece $1dc of the library (needs mod_169)
 ;------------------------------------------------------------------------------
 fp_recip_single:
 	move.l	#$80000000,d2
@@ -13402,6 +14257,7 @@ fp_recip_single:
 
 ;------------------------------------------------------------------------------
 ; 1/SIN (single).
+; Piece $1a7 of the library (needs mod_1a0, mod_1dc)
 ;------------------------------------------------------------------------------
 fp_csc_single:
 	bsr.w	fp_sin_single
@@ -13409,12 +14265,14 @@ fp_csc_single:
 
 ;------------------------------------------------------------------------------
 ; 1/COS (double).
+; Piece $19e of the library (needs mod_199, mod_1dd)
 ;------------------------------------------------------------------------------
 fp_sec_double:
 	bsr.w	fp_cos_double
 
 ;------------------------------------------------------------------------------
 ; Double 1/x.
+; Piece $1dd of the library (needs mod_16a)
 ;------------------------------------------------------------------------------
 fp_recip_double:
 	move.l	#$80000000,d2
@@ -13424,6 +14282,7 @@ fp_recip_double:
 
 ;------------------------------------------------------------------------------
 ; 1/SIN (double).
+; Piece $19f of the library (needs mod_198, mod_1dd)
 ;------------------------------------------------------------------------------
 fp_csc_double:
 	bsr.w	fp_sin_double
@@ -13431,6 +14290,7 @@ fp_csc_double:
 
 ;------------------------------------------------------------------------------
 ; ARCSIN (single) = ATN(x/SQR(1-x^2)); +-pi/2 when x = +-1.
+; Piece $1a9 of the library (needs mod_16d, mod_167, mod_194, mod_169, mod_1af, mod_1de)
 ;------------------------------------------------------------------------------
 fp_arcsin_single:
 	move.w	d1,-(sp)
@@ -13451,6 +14311,7 @@ fp_arcsin_single:
 
 ;------------------------------------------------------------------------------
 ; Returns pi/2 (double precision) with the sign of d3.
+; Piece $1de of the library
 ;------------------------------------------------------------------------------
 fp_signed_pi_half:
 	move.l	#$c90fdaa2,d0
@@ -13462,6 +14323,7 @@ fp_signed_pi_half:
 
 ;------------------------------------------------------------------------------
 ; ARCSIN (double) = ATN(x/SQR(1-x^2)).
+; Piece $1a8 of the library (needs mod_16e, mod_168, mod_193, mod_1de, mod_16a, mod_1ae)
 ;------------------------------------------------------------------------------
 fp_arcsin_double:
 	move.w	d1,-(sp)
@@ -13486,6 +14348,7 @@ fp_arcsin_double:
 
 ;------------------------------------------------------------------------------
 ; ARCCOT (single) = pi/2 - ATN(x).
+; Piece $1b1 of the library (needs mod_1af, mod_167)
 ;------------------------------------------------------------------------------
 fp_arccot_single:
 	bsr.w	fp_atn_single
@@ -13495,6 +14358,7 @@ fp_arccot_single:
 
 ;------------------------------------------------------------------------------
 ; ARCCOT (double) = pi/2 - ATN(x).
+; Piece $1b0 of the library (needs mod_1ae, mod_168)
 ;------------------------------------------------------------------------------
 fp_arccot_double:
 	bsr.w	fp_atn_double
@@ -13505,6 +14369,7 @@ fp_arccot_double:
 
 ;------------------------------------------------------------------------------
 ; ARCCOS (single) = pi/2 - ARCSIN(x).
+; Piece $1ab of the library (needs mod_1a9, mod_167)
 ;------------------------------------------------------------------------------
 fp_arccos_single:
 	bsr.w	fp_arcsin_single
@@ -13514,6 +14379,7 @@ fp_arccos_single:
 
 ;------------------------------------------------------------------------------
 ; ARCCOS (double) = pi/2 - ARCSIN(x).
+; Piece $1aa of the library (needs mod_1a8, mod_168)
 ;------------------------------------------------------------------------------
 fp_arccos_double:
 	bsr.s	fp_arcsin_double
@@ -13524,6 +14390,7 @@ fp_arccos_double:
 
 ;------------------------------------------------------------------------------
 ; SINH (single) = (e^x - e^-x)/2.
+; Piece $1b3 of the library (needs mod_1e1, mod_167, mod_1df)
 ;------------------------------------------------------------------------------
 fp_sinh_single:
 	bsr.s	fp_exp_pair_single
@@ -13531,6 +14398,7 @@ fp_sinh_single:
 
 ;------------------------------------------------------------------------------
 ; Single x/2 (exponent - 1); underflow gives 0.
+; Piece $1df of the library (needs mod_1d5)
 ;------------------------------------------------------------------------------
 fp_half_single:
 	subq.w	#2,d1
@@ -13539,6 +14407,7 @@ fp_half_single:
 
 ;------------------------------------------------------------------------------
 ; COSH (single) = (e^x + e^-x)/2.
+; Piece $1b5 of the library (needs mod_1e1, mod_15f, mod_1df)
 ;------------------------------------------------------------------------------
 fp_cosh_single:
 	bsr.s	fp_exp_pair_single
@@ -13547,6 +14416,7 @@ fp_cosh_single:
 
 ;------------------------------------------------------------------------------
 ; SINH (double).
+; Piece $1b2 of the library (needs mod_1e2, mod_168, mod_1e0)
 ;------------------------------------------------------------------------------
 fp_sinh_double:
 	bsr.s	fp_exp_pair_double
@@ -13554,6 +14424,7 @@ fp_sinh_double:
 
 ;------------------------------------------------------------------------------
 ; Double x/2; underflow gives 0.
+; Piece $1e0 of the library (needs mod_1ca)
 ;------------------------------------------------------------------------------
 fp_half_double:
 	subq.w	#2,d1
@@ -13562,6 +14433,7 @@ fp_half_double:
 
 ;------------------------------------------------------------------------------
 ; COSH (double).
+; Piece $1b4 of the library (needs mod_1e2, mod_160, mod_1e0)
 ;------------------------------------------------------------------------------
 fp_cosh_double:
 	bsr.s	fp_exp_pair_double
@@ -13570,6 +14442,7 @@ fp_cosh_double:
 
 ;------------------------------------------------------------------------------
 ; Single e^x and e^-x of d0/d1: returns e^-x in d0/d1 and e^x in d2/d3 (two fp_exp_single calls).
+; Piece $1e1 of the library (needs mod_18e)
 ;------------------------------------------------------------------------------
 fp_exp_pair_single:
 	move.w	d1,-(sp)
@@ -13588,6 +14461,7 @@ fp_exp_pair_single:
 
 ;------------------------------------------------------------------------------
 ; Double e^x and e^-x of d0/d4/d1: returns e^-x in d0/d4/d1 and e^x in d2/d5/d3 (two fp_exp_double calls).
+; Piece $1e2 of the library (needs mod_18d)
 ;------------------------------------------------------------------------------
 fp_exp_pair_double:
 	movem.l	d0-d1/d4,-(sp)
@@ -13604,6 +14478,7 @@ fp_exp_pair_double:
 
 ;------------------------------------------------------------------------------
 ; TANH (single) = (e^x - e^-x)/(e^x + e^-x).
+; Piece $1b7 of the library (needs mod_1e1, mod_167, mod_15f, mod_169)
 ;------------------------------------------------------------------------------
 fp_tanh_single:
 	bsr.s	fp_exp_pair_single
@@ -13621,6 +14496,7 @@ fp_tanh_single:
 
 ;------------------------------------------------------------------------------
 ; COTH (single) = (e^x + e^-x)/(e^x - e^-x).
+; Piece $1b9 of the library (needs mod_1e1, mod_15f, mod_167, mod_169)
 ;------------------------------------------------------------------------------
 fp_coth_single:
 	bsr.s	fp_exp_pair_single
@@ -13638,12 +14514,14 @@ fp_coth_single:
 
 ;------------------------------------------------------------------------------
 ; 1/COSH (single).
+; Piece $1bb of the library (needs mod_1b5, mod_1e3)
 ;------------------------------------------------------------------------------
 fp_sech_single:
 	bsr.w	fp_cosh_single
 
 ;------------------------------------------------------------------------------
 ; Single 1/x (second copy, for the hyperbolic pieces).
+; Piece $1e3 of the library (needs mod_169)
 ;------------------------------------------------------------------------------
 fp_recip_single_2:
 	move.l	#$80000000,d2
@@ -13652,6 +14530,7 @@ fp_recip_single_2:
 
 ;------------------------------------------------------------------------------
 ; 1/SINH (single).
+; Piece $1bd of the library (needs mod_1b3, mod_1e3)
 ;------------------------------------------------------------------------------
 fp_csch_single:
 	bsr.w	fp_sinh_single
@@ -13659,6 +14538,7 @@ fp_csch_single:
 
 ;------------------------------------------------------------------------------
 ; TANH (double).
+; Piece $1b6 of the library (needs mod_1e2, mod_168, mod_160, mod_16a)
 ;------------------------------------------------------------------------------
 fp_tanh_double:
 	bsr.s	fp_exp_pair_double
@@ -13679,12 +14559,14 @@ fp_tanh_double:
 
 ;------------------------------------------------------------------------------
 ; COTH (double) = 1/TANH.
+; Piece $1b8 of the library (needs mod_1b6, mod_1e4)
 ;------------------------------------------------------------------------------
 fp_coth_double:
 	bsr.s	fp_tanh_double
 
 ;------------------------------------------------------------------------------
 ; Double 1/x (second copy).
+; Piece $1e4 of the library (needs mod_16a)
 ;------------------------------------------------------------------------------
 fp_recip_double_2:
 	move.l	#$80000000,d2
@@ -13694,6 +14576,7 @@ fp_recip_double_2:
 
 ;------------------------------------------------------------------------------
 ; 1/COSH (double).
+; Piece $1ba of the library (needs mod_1b4, mod_1e4)
 ;------------------------------------------------------------------------------
 fp_sech_double:
 	bsr.w	fp_cosh_double
@@ -13701,6 +14584,7 @@ fp_sech_double:
 
 ;------------------------------------------------------------------------------
 ; 1/SINH (double).
+; Piece $1bc of the library (needs mod_1b2, mod_1e4)
 ;------------------------------------------------------------------------------
 fp_csch_double:
 	bsr.w	fp_sinh_double
@@ -13708,6 +14592,7 @@ fp_csch_double:
 
 ;------------------------------------------------------------------------------
 ; ARSINH (single) = LN(x + SQR(x^2+1)).
+; Piece $1bf of the library (needs mod_16d, mod_15f, mod_194, mod_190)
 ;------------------------------------------------------------------------------
 fp_arsinh_single:
 	movem.l	d0-d1,-(sp)
@@ -13725,6 +14610,7 @@ fp_arsinh_single:
 ;------------------------------------------------------------------------------
 ; LN (single): mantissa scaled around sqrt 2, (m-1)/(m+1) style polynomial (ln_coeffs_single), plus
 ; exponent * ln 2. Error 5 for x <= 0.
+; Piece $190 of the library (needs mod_187, mod_15f, mod_169, mod_167, mod_1f1, mod_1d9, mod_16d)
 ;------------------------------------------------------------------------------
 fp_ln_single:
 	tst.l	d0
@@ -13765,6 +14651,7 @@ ln_coeffs_single:
 
 ;------------------------------------------------------------------------------
 ; ARSINH (double) = LN(x + SQR(x^2+1)).
+; Piece $1be of the library (needs mod_16e, mod_160, mod_193, mod_18f)
 ;------------------------------------------------------------------------------
 fp_arsinh_double:
 	movem.l	d0-d1/d4,-(sp)
@@ -13829,6 +14716,7 @@ fp_ln_double:
 
 ;------------------------------------------------------------------------------
 ; ARTANH (single) = LN((1+x)/(1-x))/2.
+; Piece $1c1 of the library (needs mod_15f, mod_167, mod_169, mod_190, mod_1d5)
 ;------------------------------------------------------------------------------
 fp_artanh_single:
 	movem.l	d0-d1,-(sp)
@@ -13851,6 +14739,7 @@ fp_artanh_single:
 
 ;------------------------------------------------------------------------------
 ; ARTANH (double) = LN((1+x)/(1-x))/2.
+; Piece $1c0 of the library (needs mod_160, mod_168, mod_16a, mod_18f, mod_1ca)
 ;------------------------------------------------------------------------------
 fp_artanh_double:
 	movem.l	d0-d1/d4,-(sp)
@@ -13876,6 +14765,7 @@ fp_artanh_double:
 
 ;------------------------------------------------------------------------------
 ; ARCOTH (single) = ARTANH(1/x).
+; Piece $1a5 of the library (needs mod_169, mod_1c1)
 ;------------------------------------------------------------------------------
 fp_arcoth_single:
 	move.l	#$80000000,d2
@@ -13885,6 +14775,7 @@ fp_arcoth_single:
 
 ;------------------------------------------------------------------------------
 ; ARCOTH (double) = ARTANH(1/x).
+; Piece $19d of the library (needs mod_16a, mod_1c0)
 ;------------------------------------------------------------------------------
 fp_arcoth_double:
 	move.l	#$80000000,d2
@@ -13896,6 +14787,7 @@ fp_arcoth_double:
 ;------------------------------------------------------------------------------
 ; Single power: d0/d1 ^ d2/d3 = EXP(y*LN x). A negative base needs an integer exponent (else error 5); the
 ; result is negated for an odd exponent. 0^y = 0.
+; Piece $185 of the library (needs mod_1d5, mod_16f, mod_1d8, mod_187, mod_190, mod_16d, mod_18e)
 ;------------------------------------------------------------------------------
 fp_pow_single:
 	tst.l	d0
@@ -13940,6 +14832,7 @@ fp_pow_single_pos:
 
 ;------------------------------------------------------------------------------
 ; Double power: d0/d4/d1 ^ d2/d5/d3, as fp_pow_single.
+; Piece $186 of the library (needs mod_1ca, mod_170, mod_1d8, mod_187, mod_18f, mod_16e, mod_18d)
 ;------------------------------------------------------------------------------
 fp_pow_double:
 	tst.l	d0
@@ -14002,6 +14895,7 @@ fp_sgn:
 
 ;------------------------------------------------------------------------------
 ; RND(x) (single): x = 0 -> the last value ($b6/$ba(a5)); x = 1 -> a new value in 0..1; otherwise INT(RND*x).
+; Piece $197 of the library (needs mod_16d, mod_16f, mod_1d9, mod_167)
 ;------------------------------------------------------------------------------
 fp_rnd:
 	tst.l	d0
@@ -14056,6 +14950,7 @@ rnd_store_last:
 
 ;------------------------------------------------------------------------------
 ; FIX (double): truncates d0/d4/d1 towards zero.
+; Piece $172 of the library (needs mod_1ca, mod_1fd)
 ;------------------------------------------------------------------------------
 fp_fix_double:
 	move.w	d1,d6
@@ -14071,6 +14966,7 @@ fp_fix_double:
 
 ;------------------------------------------------------------------------------
 ; FIX (single): truncates d0/d1 towards zero.
+; Piece $171 of the library (needs mod_1d5, mod_1fd)
 ;------------------------------------------------------------------------------
 fp_fix_single:
 	move.w	d1,d6
@@ -14082,6 +14978,7 @@ fp_fix_single:
 
 ;------------------------------------------------------------------------------
 ; Clears the fraction bits of the mantissa high long d0 below bit position d6.
+; Piece $1fd of the library
 ;------------------------------------------------------------------------------
 mantissa_mask_hi:
 	moveq	#-1,d7
@@ -14115,6 +15012,7 @@ mantissa_mask_lo_done:
 
 ;------------------------------------------------------------------------------
 ; LOG(b,x) (single): LN(d2/d3) / LN(d0/d1).
+; Piece $192 of the library (needs mod_190, mod_169)
 ;------------------------------------------------------------------------------
 fp_log_base_single:
 	move.w	d1,-(sp)
@@ -14135,6 +15033,7 @@ fp_log_base_single:
 
 ;------------------------------------------------------------------------------
 ; LOG(b,x) (double): LN(d2/d5/d3) / LN(d0/d4/d1).
+; Piece $191 of the library (needs mod_18f, mod_16a)
 ;------------------------------------------------------------------------------
 fp_log_base_double:
 	movem.l	d0-d1/d4,-(sp)
@@ -14154,6 +15053,7 @@ fp_log_base_double:
 ;------------------------------------------------------------------------------
 ; GEMDOS call (parameters already pushed by the caller, usually Fwrite); TOS error if negative, disk full (61)
 ; when fewer bytes were written than requested (4(sp)). Return address kept in $1c(a5).
+; Piece $1fb of the library (needs rt_mouseon, mod_182, mod_1f3)
 ;------------------------------------------------------------------------------
 gemdos_write_checked:
 	move.l	(sp)+,saved_return_gemdos(a5)
@@ -14267,6 +15167,7 @@ res_width_words:
 ;------------------------------------------------------------------------------
 ; Moves the string heap ($8a(a5)..$60(a5)) by d4 bytes from address a4 on (for growing/shrinking memory
 ; below it), adjusting the descriptors that point into the moved part. Error 7 if there is no room.
+; Piece $1e7 of the library (needs mod_173, mod_174)
 ;------------------------------------------------------------------------------
 str_heap_shift:
 	tst.l	d4
@@ -14689,6 +15590,7 @@ using_next_format_char:
 
 ;------------------------------------------------------------------------------
 ; MAT: byte offset of element (row d4, column d0) in d3: (d4 * columns + d0) * 6 (single, $338(a5) set) or 10.
+; Piece $188 of the library
 ;------------------------------------------------------------------------------
 mat_elem_offset:
 	move.l	d2,-(sp)
@@ -14710,6 +15612,8 @@ mat_elem_offset:
 
 ;------------------------------------------------------------------------------
 ; MAT: swaps rows d4 and d5 of the matrix at a3 (all $92(a5) columns); toggles the sign flag $33a(a5).
+; Piece $1ce of the library (needs mod_188, mod_1f4, mod_1ca, mod_1f5, mod_1cb, mod_169, mod_16a, mod_167, mod_168,
+; mod_1cd, mod_1c9, mod_173, mod_174)
 ;------------------------------------------------------------------------------
 mat_swap_rows:
 	movem.l	d0-d6/a4,-(sp)
@@ -14855,6 +15759,7 @@ mat_gauss_eliminate:
 
 ;------------------------------------------------------------------------------
 ; Multiplies single or double by $338(a5).
+; Piece $1cb of the library (needs mod_16d, mod_16e)
 ;------------------------------------------------------------------------------
 mat_fp_mul:
 	tst.b	det_type(a5)
@@ -14879,6 +15784,7 @@ mat_fp_sub:
 
 ;------------------------------------------------------------------------------
 ; Adds single or double by $338(a5).
+; Piece $1cc of the library (needs mod_15f, mod_160)
 ;------------------------------------------------------------------------------
 mat_fp_add:
 	tst.b	det_type(a5)
@@ -14887,6 +15793,7 @@ mat_fp_add:
 
 ;------------------------------------------------------------------------------
 ; Loads element (d4, d0) of the matrix at a3 into d0/d4/d1 (offset in d3).
+; Piece $1f5 of the library (needs mod_188)
 ;------------------------------------------------------------------------------
 mat_load_elem:
 	bsr.w	mat_elem_offset
@@ -14952,6 +15859,7 @@ mat_normalize_inverse_rows:
 
 ;------------------------------------------------------------------------------
 ; Multiplies row $94(a5) of the matrix at a3 by the value on the stack (d0/d4/d1).
+; Piece $1c9 of the library (needs mod_1f5, mod_1cb, mod_1cd)
 ;------------------------------------------------------------------------------
 mat_row_scale:
 	movem.l	d0-d1/d4,-(sp)
@@ -14975,6 +15883,7 @@ mat_row_scale:
 
 ;------------------------------------------------------------------------------
 ; Stores d0/d4/d1 as the element at offset a4 of the matrix at a3.
+; Piece $1cd of the library
 ;------------------------------------------------------------------------------
 mat_store_elem:
 	move.w	d1,0(a3,a4.l)
@@ -14987,6 +15896,7 @@ mat_store_elem:
 
 ;------------------------------------------------------------------------------
 ; ERROR 47: Matrix not regular.
+; Piece $1f4 of the library (needs rt_input_channel)
 ;------------------------------------------------------------------------------
 err_matrix_not_regular:
 	moveq	#47,d0
@@ -15023,6 +15933,7 @@ mat_copy_to_work:
 
 ;------------------------------------------------------------------------------
 ; TOS error: ERROR 57 ("TOS error #nn") with the negated GEMDOS code in the high byte.
+; Piece $182 of the library (needs mod_1fc)
 ;------------------------------------------------------------------------------
 err_tos:
 	neg.l	d0
@@ -15039,6 +15950,7 @@ err_return_without_gosub:
 
 ;------------------------------------------------------------------------------
 ; ERROR 6: Overflow.
+; Piece $159 of the library (needs mod_1fc)
 ;------------------------------------------------------------------------------
 err_overflow:
 	moveq	#6,d0
@@ -15046,6 +15958,7 @@ err_overflow:
 
 ;------------------------------------------------------------------------------
 ; ERROR 44: Out of memory or odd MALLOCation.
+; Piece $1e6 of the library (needs mod_1fc)
 ;------------------------------------------------------------------------------
 err_malloc:
 	moveq	#44,d0
@@ -15053,6 +15966,7 @@ err_malloc:
 
 ;------------------------------------------------------------------------------
 ; ERROR 7: Out of memory (resets sp from $7c(a5) first).
+; Piece $174 of the library (needs mod_1fc)
 ;------------------------------------------------------------------------------
 err_out_of_memory:
 	movea.l	stack_top(a5),sp
@@ -15061,6 +15975,7 @@ err_out_of_memory:
 
 ;------------------------------------------------------------------------------
 ; ERROR 56: File not open.
+; Piece $14c of the library (needs mod_1fc)
 ;------------------------------------------------------------------------------
 err_file_not_open:
 	moveq	#56,d0
@@ -15068,6 +15983,7 @@ err_file_not_open:
 
 ;------------------------------------------------------------------------------
 ; ERROR 54: Bad file mode.
+; Piece $14d of the library (needs mod_1fc)
 ;------------------------------------------------------------------------------
 err_bad_file_mode:
 	moveq	#54,d0
@@ -15075,6 +15991,7 @@ err_bad_file_mode:
 
 ;------------------------------------------------------------------------------
 ; ERROR 61: Disk full.
+; Piece $1f3 of the library (needs mod_1fc)
 ;------------------------------------------------------------------------------
 err_disk_full:
 	moveq	#61,d0
@@ -15082,6 +15999,7 @@ err_disk_full:
 
 ;------------------------------------------------------------------------------
 ; ERROR 5: Illegal function call (d0 = 5, raise_error).
+; Piece $187 of the library (needs mod_1fc)
 ;------------------------------------------------------------------------------
 err_illegal_function_call_2:
 	moveq	#5,d0
@@ -15089,6 +16007,7 @@ err_illegal_function_call_2:
 
 ;------------------------------------------------------------------------------
 ; ERROR 11: Division by zero.
+; Piece $1f0 of the library (needs mod_1fc)
 ;------------------------------------------------------------------------------
 err_division_by_zero:
 	moveq	#11,d0
@@ -15096,6 +16015,7 @@ err_division_by_zero:
 
 ;------------------------------------------------------------------------------
 ; ERROR 15: String too long.
+; Piece $161 of the library (needs mod_1fc)
 ;------------------------------------------------------------------------------
 err_string_too_long:
 	moveq	#15,d0
@@ -15103,6 +16023,7 @@ err_string_too_long:
 
 ;------------------------------------------------------------------------------
 ; ERROR 55: File already open.
+; Piece $1ec of the library (needs mod_1fc)
 ;------------------------------------------------------------------------------
 err_file_already_open:
 	moveq	#55,d0
@@ -15110,22 +16031,42 @@ err_file_already_open:
 
 ;------------------------------------------------------------------------------
 ; ERROR 2: Syntax error (bad PRINT USING format).
+; Piece $17d of the library (needs mod_1fc)
 ;------------------------------------------------------------------------------
 err_syntax:
 	moveq	#2,d0
 
 ;------------------------------------------------------------------------------
 ; Raises ERROR d0 (rt_error_n).
+; Piece $1fc of the library (needs rt_input_channel)
 ;------------------------------------------------------------------------------
 raise_error:
 	bra.w	rt_error
 
+;------------------------------------------------------------------------------
 ; Exception handlers: 8 word offsets ($10..$2c, misread as ori.b) to stubs moveq #34..#41,d0 / bra raise_error
 ; (bus error, address error, illegal, zero divide, CHK, TRAPV, privilege, trace).
+;------------------------------------------------------------------------------
 exception_error_stubs:
-	dc.w	$0010,$0014,$0018,$001c,$0020,$0024,$0028,$002c
-	dc.w	$7022,$60e8,$7023,$60e4,$7024,$60e0,$7025,$60dc
-	dc.w	$7026,$60d8,$7027,$60d4,$7028,$60d0,$7029,$60cc
+	ori.b	#$14,(a0)
+	ori.b	#$1c,(a0)+
+	ori.b	#$24,-(a0)
+	ori.b	#$2c,$7022(a0)
+	bra.s	raise_error
+	moveq	#35,d0
+	bra.s	raise_error
+	moveq	#36,d0
+	bra.s	raise_error
+	moveq	#37,d0
+	bra.s	raise_error
+	moveq	#38,d0
+	bra.s	raise_error
+	moveq	#39,d0
+	bra.s	raise_error
+	moveq	#40,d0
+	bra.s	raise_error
+	moveq	#41,d0
+	bra.s	raise_error
 
 ; BITBLT source MFDB (address long, then the geometry at bitblt_src_mfdb_size).
 bitblt_src_mfdb:
@@ -16976,6 +17917,7 @@ printer_translate_table:
 
 ;------------------------------------------------------------------------------
 ; Outputs a space (preserving d0).
+; Piece $17a of the library (needs mod_179)
 ;------------------------------------------------------------------------------
 print_space:
 	move.l	d0,-(sp)
@@ -17010,6 +17952,7 @@ print_esc_sequence:
 
 ;------------------------------------------------------------------------------
 ; Outputs ESC (preserving d0), then d0.
+; Piece $17c of the library
 ;------------------------------------------------------------------------------
 print_esc:
 	move.l	d0,-(sp)
@@ -17187,6 +18130,7 @@ console_put_literal:
 	dc.w	$4cdf,$7fff,$4e75
 
 ; Dead key accent table (count, then result/base pairs): acute.
+; Piece $1ff of the library
 accent_acute_table:
 	dc.w	$0006,$a061,$8265,$9045,$a169,$a26f,$a375,$5e60
 
@@ -18539,6 +19483,7 @@ console_delete_char:
 
 ;------------------------------------------------------------------------------
 ; BIOS Bconout(2, 7): rings the bell.
+; Piece $1e9 of the library
 ;------------------------------------------------------------------------------
 bell:
 	move.w	sr,-(sp)

@@ -1,0 +1,55 @@
+0 'Dieses Programm bindet die komplette BASLIB an ein fertig compiliertes
+1 'Programm an. Dadurch wird es 40 Kbyte l„nger, jedoch allein lauff„hig.
+2 'Zeile 32: FPULIB statt BASLIB beim Compiler 68881
+3 '
+4 CLEAR FRE(0)+ MEMORY(-1)-10000
+5 GEMDOS (D%L,25)
+6 M%L= MEMORY(66): GEMDOS (,71, HIGH(M%L), LOW(M%L),0)
+7 Path$= CHR$(D%L+65)+":"
+8 WHILE PEEK(M%L):Path$=Path$+ CHR$( PEEK(M%L)):M%L=M%L+1: WEND
+9 Path$=Path$+"\"
+10 Compiler%L= LPEEK( SEGPTR +20)=0
+11 IF Compiler%L THEN
+12    Comtail%L= LPEEK( SEGPTR +64)+$80
+13    FOR I%L=1 TO PEEK(Comtail%L):Name$=Name$+ CHR$( PEEK(Comtail%L+I%L)): NEXT
+14    WHILE LEFT$(Name$,1)=" " OR LEFT$(Name$,1)="	":Name$= MID$(Name$,2): WEND
+15    IF LEN(Name$) THEN
+16       P%L= MIN( INSTR( MIRROR$(Name$)+"\","\"), INSTR( MIRROR$(Name$)+":",":"))-1
+17       IF P%L=0 THEN ' Sonderbehandlung: im Batch nur Pfad angegeben...
+18          IF MID$(Name$,2,1)=":" THEN
+19             D%L= ASC(Name$)-65:Name$= MID$(Name$,3)
+20          ELSE
+21             GEMDOS (D%L,25)
+22          ENDIF
+23          Path$= CHR$(D%L+65)+":"
+24          IF LEFT$(Name$,1)="\" THEN
+25             Path$=Path$+Name$
+26          ELSE
+27             WHILE PEEK(M%L):Path$=Path$+ CHR$( PEEK(M%L)):M%L=M%L+1: WEND
+28             Path$=Path$+"\"+Name$
+29          ENDIF
+30          Name$=""
+31       ENDIF
+32    ENDIF
+33 ENDIF
+34 IF LEN(Name$)=0 THEN
+35    Path$=Path$+"*.PRG"
+36    PRINT CHR$(27);"f";: MOUSEON
+37    FSEL_INPUT (Path$,Name$,Button%L)
+38    IF Button%L<>1 OR LEN(Name$)=0 THEN SYSTEM
+39    P%L= MIN( INSTR( MIRROR$(Path$)+"\","\"), INSTR( MIRROR$(Path$)+":",":"))-1
+40    Name$= LEFT$(Path$, LEN(Path$)-P%L)+Name$
+41 ENDIF
+42 P%L= MIN( INSTR( MIRROR$(Name$)+"\","\"), INSTR( MIRROR$(Name$)+":",":"))-1
+43 IF INSTR( LEN(Name$)+1-P%L,Name$,".")=0 THEN Name$=Name$+".PRG"
+44 M%L= MEMORY( MEMORY(-1)-100)
+45 FOR I%L=6 TO 32: GEMDOS (,$3E,I%L): NEXT
+46 BLOAD "BASLIB",M%L'''''''''''''''''' oder: BLOAD "FPULIB",M
+47 M2%L=M%L+$1C+ LPEEK(M%L+2)
+48 BLOAD Name$,M2%L
+49 Dat%L=M2%L+$1C+ LPEEK(M2%L+2):Datlen%L= LPEEK(M2%L+6)
+50 IF LPEEK(Dat%L+36)<>40 THEN PRINT "Bad file": SYSTEM
+51 FOR I%L=0 TO Datlen%L-1 STEP 4: LPOKE M2%L+I%L, LPEEK(Dat%L+I%L): NEXT
+52 LPOKE M%L+6,Datlen%L
+53 BSAVE Name$,M%L,$1C+ LPEEK(M%L+2)+Datlen%L
+54 SYSTEM
