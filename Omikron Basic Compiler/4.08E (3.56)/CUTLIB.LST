@@ -1,4 +1,5 @@
  COMPILER "NO_LINENUMBERS"
+ COMPILER "LIB35"
  PRINT "fv";
  L32%L= MEMORY(60000)
  L37%L=-1
@@ -37,7 +38,7 @@
  L11%L= MIN( INSTR( MIRROR$(S8$)+"\","\"), INSTR( MIRROR$(S8$)+":",":"))-1
  S1$= LEFT$(S8$, LEN(S8$)-L11%L)
  S8$= RIGHT$(S8$,L11%L)
- IF MID$(S1$,2,1)=":" THEN
+ IF MID$((S1$),2,1)=":" THEN
  L2%L= ASC(S1$)-65
  S1$= MID$(S1$,3)
  L1%L=L32%L
@@ -217,7 +218,7 @@
  ENDIF
  ENDIF
  Wa2%(1)= HIGH(L28%L-28)
- Wa2%(2)=L28%L-28
+ Wa2%(2)= CINT(L28%L-28)
  P1e12(L31%L,0,L27%L)
  P1db2(L34%L,L35%L)
  P1eee(L27%L,28,L32%L)
@@ -326,10 +327,9 @@
 -Nix
  RETURN
  DEF PROC P1c54(R S9$)
- IF RIGHT$(S9$,1)=" " OR RIGHT$(S9$,1)="	" THEN
+ WHILE RIGHT$(S9$,1)=" " OR RIGHT$(S9$,1)="	"
  S9$= LEFT$(S9$, LEN(S9$)-1)
  WEND
- ENDIF
  WHILE LEFT$(S9$,1)=" " OR LEFT$(S9$,1)="	"
  S9$= MID$(S9$,2)
  WEND
