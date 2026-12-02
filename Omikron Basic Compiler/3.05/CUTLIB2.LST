@@ -1,5 +1,5 @@
  '
- Trace_On: IF 0 THEN
+ Trace_On: IF 0 THEN DEF PROC Trace_On: RETURN
 
  PRINT "f";:L27%L= MEMORY(60000):L33%L=-1
  S2$=FN P2964$
